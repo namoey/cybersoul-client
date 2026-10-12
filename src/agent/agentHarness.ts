@@ -676,17 +676,25 @@ export class AgentHarness {
               const ir = r as GenerateImageResult;
               if (ir.imageUrl) loopMedia.imageUrl = ir.imageUrl;
               if (ir.imageMediaId) loopMedia.imageMediaId = ir.imageMediaId;
-              if (ir.failure) loopMedia.failures.push(ir.failure);
             } else if (call.name === "generate_voice" && r) {
               const vr = r as GenerateVoiceResult;
               if (vr.audioUrl) loopMedia.audioUrl = vr.audioUrl;
               if (vr.audioMediaId) loopMedia.audioMediaId = vr.audioMediaId;
               if (vr.durationSec) loopMedia.durationSec = vr.durationSec;
-              if (vr.failure) loopMedia.failures.push(vr.failure);
             } else if (call.name === "gift_outfit" && r) {
               const gr = r as GiftOutfitResult;
               if (gr.giftedOutfit) loopMedia.giftedOutfit = gr.giftedOutfit;
             }
+            // Typed-failure capture is deliberately NOT name-gated: any
+            // tool that charges points (generate_image / generate_voice
+            // today; future paid primitives such as video tomorrow) must
+            // surface its typed failures (402 insufficient points, wallet,
+            // sensitive content) through this envelope. The side-effect
+            // layer skips loop-dispatched tools, so without this capture
+            // their failures are silently dropped.
+            const toolFailure = (r as { failure?: ToolFailure } | undefined)
+              ?.failure;
+            if (toolFailure) loopMedia.failures.push(toolFailure);
 
             // Track that this tool was dispatched by the loop so the
             // client doesn't re-emit text-ready (for speak), re-PATCH

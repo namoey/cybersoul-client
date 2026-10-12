@@ -366,6 +366,102 @@ async function runTests() {
       },
     },
     {
+      name: "3.3 loop — inline generate_voice 402 failure is captured into loopMedia.failures",
+      run: async () => {
+        // Voice burns points the same way image does — a 402 during an
+        // inline speak/photo turn must not be silently dropped either.
+        const events: AgentEvent[] = [];
+        const sink: { emit(e: AgentEvent): void } = { emit: (e) => events.push(e) };
+        const llm = new ScriptedLLM([
+          {
+            textResponse: "",
+            toolCalls: [
+              { id: "c1", name: "generate_voice", arguments: '{"textForVoice":"hi"}' },
+            ],
+          },
+          { textResponse: "listen to this", toolCalls: [] },
+        ]);
+        const harness = new AgentHarness(llm as any, sink as unknown as EventStream);
+        const walletErr = new CyberSoulInsufficientPointsError(
+          "/api/v1/cyber-soul/voice/generate",
+          "POST",
+          402,
+          "Failed to generate voice: Insufficient points",
+        );
+        const registry = new ToolRegistry([
+          {
+            name: "generate_voice",
+            description: "",
+            inputSchema: {},
+            async execute() {
+              return { failure: { tool: "generate_voice", error: walletErr } };
+            },
+          },
+        ]);
+
+        const result = await harness.runInteractDispatchLoop(
+          [{ role: "user", content: "say something" }],
+          [],
+          registry,
+          buildToolCtx(),
+          {},
+        );
+
+        assert.ok(result.loopDispatchedTools?.has("generate_voice"));
+        assert.equal(result.loopMedia?.failures.length, 1);
+        assert.ok(result.loopMedia!.failures[0].error === walletErr);
+        assert.equal(result.loopMedia!.failures[0].tool, "generate_voice");
+      },
+    },
+    {
+      name: "3.3 loop — future point-charging tool failures are captured (capture is not name-gated)",
+      run: async () => {
+        // The failure capture reads the `failure` envelope from ANY
+        // tool result, so a future paid primitive (e.g. video) that
+        // adopts the same in-band contract is covered without loop
+        // changes. Pins that contract.
+        const events: AgentEvent[] = [];
+        const sink: { emit(e: AgentEvent): void } = { emit: (e) => events.push(e) };
+        const llm = new ScriptedLLM([
+          {
+            textResponse: "",
+            toolCalls: [
+              { id: "c1", name: "generate_video", arguments: '{"prompt":"a clip"}' },
+            ],
+          },
+          { textResponse: "done", toolCalls: [] },
+        ]);
+        const harness = new AgentHarness(llm as any, sink as unknown as EventStream);
+        const walletErr = new CyberSoulInsufficientPointsError(
+          "/api/v1/cyber-soul/video/generate",
+          "POST",
+          402,
+          "Failed to generate video: Insufficient points",
+        );
+        const registry = new ToolRegistry([
+          {
+            name: "generate_video",
+            description: "",
+            inputSchema: {},
+            async execute() {
+              return { failure: { tool: "generate_video", error: walletErr } };
+            },
+          },
+        ]);
+
+        const result = await harness.runInteractDispatchLoop(
+          [{ role: "user", content: "make a clip" }],
+          [],
+          registry,
+          buildToolCtx(),
+          {},
+        );
+
+        assert.equal(result.loopMedia?.failures.length, 1);
+        assert.ok(result.loopMedia!.failures[0].error === walletErr);
+      },
+    },
+    {
       name: "3.3 loop — raw JSON leak regression: skip_turn-as-text recovers as shouldSkipInteract (no raw JSON in textResponse)",
       run: async () => {
         // Regression guard for the cybersoul-chat bug where the model

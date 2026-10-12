@@ -102,6 +102,20 @@ import {
  * behavior byte-for-byte. Every callback fires with the same args in
  * the same order; every error path returns the same shape.
  */
+
+/**
+ * Map a loop-dispatched tool name to the media modality it affects.
+ * Unknown (future point-charging) tools map to undefined — they carry
+ * no image/voice modality claim; hosts branch on `mediaError.kind`,
+ * not `affected`. Extend alongside InteractMediaError["affected"] when
+ * new modalities (e.g. video) are introduced.
+ */
+function modalityForTool(tool: string): "image" | "voice" | undefined {
+  if (tool === "generate_image") return "image";
+  if (tool === "generate_voice") return "voice";
+  return undefined;
+}
+
 export class CyberSoulClient {
   /* ====================== Fields ====================== */
 
@@ -880,16 +894,22 @@ export class CyberSoulClient {
       // so inline dispatches produce the same in-band `mediaError` —
       // and therefore the same host-app handling (insufficient-points
       // event / top-up badge) — as the classic side-effect path.
-      const mediaErrorSource =
-        media.firstMediaError ?? loopMedia?.failures?.[0]?.error;
+      // Applies to every point-charging tool the loop dispatched
+      // (image/voice today, future paid primitives included).
+      const loopFailure = loopMedia?.failures?.[0];
+      const mediaErrorSource = media.firstMediaError ?? loopFailure?.error;
       const mediaError = mediaErrorSource
         ? buildMediaError(
             mediaErrorSource,
             media.firstMediaError
               ? media.affected
-              : (loopMedia?.failures ?? []).map((f) =>
-                  f.tool === "generate_voice" ? ("voice" as const) : ("image" as const),
-                ),
+              // Map known media tools to their modality; unknown
+              // (future paid) tools claim none — hosts key off `kind`,
+              // not `affected`. Extend InteractMediaError["affected"]
+              // when new modalities exist.
+              : (loopMedia?.failures ?? [])
+                  .map((f) => modalityForTool(f.tool))
+                  .filter((m): m is "image" | "voice" => m !== undefined),
           )
         : undefined;
 

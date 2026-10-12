@@ -111,6 +111,15 @@ export interface DispatchResult {
     audioMediaId?: string;
     durationSec?: number;
     giftedOutfit?: OutfitGiftedPayload;
+    /**
+     * Typed failures (402 insufficient points, wallet, sensitive
+     * content) from media tools the loop dispatched inline. The
+     * side-effect layer SKIPS those tools (via loopDispatchedTools),
+     * so without this capture the failures — and the in-band
+     * `mediaError` they should produce on the final reply — are
+     * silently dropped.
+     */
+    failures: ToolFailure[];
   };
 }
 
@@ -493,7 +502,8 @@ export class AgentHarness {
       audioMediaId?: string;
       durationSec?: number;
       giftedOutfit?: OutfitGiftedPayload;
-    } = {};
+      failures: ToolFailure[];
+    } = { failures: [] };
     // Track whether text-ready has been emitted so a second speak
     // call (in a subsequent iteration) doesn't create a duplicate
     // text bubble. The first speak emits text-ready; subsequent
@@ -666,11 +676,13 @@ export class AgentHarness {
               const ir = r as GenerateImageResult;
               if (ir.imageUrl) loopMedia.imageUrl = ir.imageUrl;
               if (ir.imageMediaId) loopMedia.imageMediaId = ir.imageMediaId;
+              if (ir.failure) loopMedia.failures.push(ir.failure);
             } else if (call.name === "generate_voice" && r) {
               const vr = r as GenerateVoiceResult;
               if (vr.audioUrl) loopMedia.audioUrl = vr.audioUrl;
               if (vr.audioMediaId) loopMedia.audioMediaId = vr.audioMediaId;
               if (vr.durationSec) loopMedia.durationSec = vr.durationSec;
+              if (vr.failure) loopMedia.failures.push(vr.failure);
             } else if (call.name === "gift_outfit" && r) {
               const gr = r as GiftOutfitResult;
               if (gr.giftedOutfit) loopMedia.giftedOutfit = gr.giftedOutfit;

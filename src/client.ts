@@ -873,8 +873,24 @@ export class CyberSoulClient {
       const persistedDynamicContext =
         (await persistedStatePromise) ?? undefined;
 
-      const mediaError = media.firstMediaError
-        ? buildMediaError(media.firstMediaError, media.affected)
+      // Media tools dispatched inline by the agent loop are SKIPPED by
+      // the side-effect layer (loopDispatchedTools), so their typed
+      // failures (e.g. HTTP 402 insufficient points) never reach
+      // `media.firstMediaError`. Promote the first inline failure here
+      // so inline dispatches produce the same in-band `mediaError` —
+      // and therefore the same host-app handling (insufficient-points
+      // event / top-up badge) — as the classic side-effect path.
+      const mediaErrorSource =
+        media.firstMediaError ?? loopMedia?.failures?.[0]?.error;
+      const mediaError = mediaErrorSource
+        ? buildMediaError(
+            mediaErrorSource,
+            media.firstMediaError
+              ? media.affected
+              : (loopMedia?.failures ?? []).map((f) =>
+                  f.tool === "generate_voice" ? ("voice" as const) : ("image" as const),
+                ),
+          )
         : undefined;
 
       return {

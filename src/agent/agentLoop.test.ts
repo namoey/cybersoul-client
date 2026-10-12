@@ -18,6 +18,7 @@
 import { AgentHarness } from "./agentHarness.js";
 import { EventStream } from "./eventStream.js";
 import { ToolRegistry } from "../tools/toolRegistry.js";
+import { CyberSoulInsufficientPointsError } from "../errors.js";
 import type { AgentEvent, Tool } from "./types.js";
 import type {
   BaseLLMProvider,
@@ -303,6 +304,65 @@ async function runTests() {
         const toolMsg = iter2Messages.find((m: any) => m.role === "tool");
         assert.ok(toolMsg.content.includes("Unknown tool"));
         assert.equal(result.parsedIntent.textResponse, "ok");
+      },
+    },
+    {
+      name: "3.3 loop — inline generate_image 402 failure is captured into loopMedia.failures",
+      run: async () => {
+        // Regression guard: media tools dispatched inline by the loop
+        // are SKIPPED by the side-effect layer (loopDispatchedTools),
+        // so a typed failure (HTTP 402 insufficient points) must be
+        // captured on loopMedia — otherwise the in-band `mediaError`
+        // is silently dropped and the host app never fires its
+        // insufficient-points event / top-up badge.
+        const events: AgentEvent[] = [];
+        const sink: { emit(e: AgentEvent): void } = { emit: (e) => events.push(e) };
+        const llm = new ScriptedLLM([
+          {
+            textResponse: "",
+            toolCalls: [
+              { id: "c1", name: "generate_image", arguments: '{"mode":"full-prompt","full_prompt":"a photo"}' },
+            ],
+          },
+          { textResponse: "here is my reply", toolCalls: [] },
+        ]);
+        const harness = new AgentHarness(llm as any, sink as unknown as EventStream);
+        const walletErr = new CyberSoulInsufficientPointsError(
+          "/api/v1/cyber-soul/image/generate",
+          "POST",
+          402,
+          "Failed to generate image: Insufficient points",
+        );
+        const registry = new ToolRegistry([
+          {
+            name: "generate_image",
+            description: "",
+            inputSchema: {},
+            // Mirrors buildGenerateImageTool: typed errors are caught
+            // and returned in-band as `failure`, never thrown.
+            async execute() {
+              return { failure: { tool: "generate_image", error: walletErr } };
+            },
+          },
+        ]);
+
+        const result = await harness.runInteractDispatchLoop(
+          [{ role: "user", content: "send a photo" }],
+          [],
+          registry,
+          buildToolCtx(),
+          {},
+        );
+
+        assert.ok(
+          result.loopDispatchedTools?.has("generate_image"),
+          "Expected generate_image marked as dispatched inline",
+        );
+        assert.equal(result.loopMedia?.failures.length, 1);
+        assert.ok(
+          result.loopMedia!.failures[0].error === walletErr,
+          "Expected the typed 402 error on loopMedia.failures",
+        );
       },
     },
     {

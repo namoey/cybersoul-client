@@ -65,6 +65,7 @@ export type {
   LlmMarket,
   ICharacterProfile,
   LikedPicture,
+  MemoryArchive,
   MomentSummary,
 } from "../types.js";
 
@@ -75,7 +76,7 @@ export { supportsStreaming } from "../types.js";
 
 // Implementation surface that is part of the contract (callers `new` it
 // or `instanceof` against it).
-export { CyberSoulClient } from "../client.js";
+export { CyberSoulClient, canAutoConsolidate } from "../client.js";
 export { GenericLLMProvider } from "../llm.provider.js";
 export { CyberSoulApi } from "../api/cyberSoulApi.js";
 export type {
@@ -165,6 +166,7 @@ export type {
 // `extraTools`.
 export {
   buildRecallChatHistoryTool,
+  searchRecallHistory,
   formatRecallTranscript,
   buildRecallChatHistoryDescription,
   DEFAULT_MAX_HITS,

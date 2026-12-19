@@ -20,7 +20,7 @@ import {
   type WardrobeItem,
   type WardrobeCategory,
 } from "../types.js";
-import type { CyberSoulApi } from "../api/cyberSoulApi.js";
+import { CyberSoulApi } from "../api/cyberSoulApi.js";
 
 const assert = {
   equal: (a: any, b: any, msg?: string) => {
@@ -77,6 +77,26 @@ async function runTests() {
   let failed = 0;
 
   const tests: { name: string; run: () => void | Promise<void> }[] = [
+    {
+      name: "only prompt reads use the summary view; legacy servers and full Moment callers keep working",
+      run: async () => {
+        const urls: string[] = [];
+        const api = new CyberSoulApi({
+          characterKey: "fixture", backendUrl: "https://fixture.test",
+          fetchImpl: async url => {
+            urls.push(String(url));
+            return Response.json({ data: Array.from({ length: 12 }, (_, i) => ({
+              summary: `entry-${i}`, likedPictures: [{ mediaId: `photo-${i}` }],
+            })) });
+          },
+        });
+        const cm = new ContextManager(api);
+        assert.equal((await cm.getRecentMoments()).length, 10);
+        assert.ok(urls[0].endsWith("/characters/moments?view=prompt"));
+        assert.equal((await api.getMoments(12))[11].likedPictures?.[0].mediaId, "photo-11");
+        assert.ok(urls[1].endsWith("/characters/moments"));
+      },
+    },
     {
       name: "ContextManager.prepareInteract — derives isAuto from AUTO + drops AUTO/TEXT from requestedOthers",
       run: async () => {

@@ -11,7 +11,7 @@
  *    captured as a typed `ToolFailure` so the harness can surface them
  *    in-band as `mediaError` (§5.4 item 3 — partial failure MUST NOT
  *    abort the turn).
- *  - Other failures are logged (with the legacy prefix) and swallowed.
+ *  - Other failures are reported as generic media errors without dropping the text reply.
  *  - On success, `media-ready` is emitted to the EventStream so the
  *    UI can render the bubble per-modality as it resolves.
  *  - The `shouldGenerateImage` / `shouldGenerateVoice` gating logic
@@ -86,6 +86,9 @@ export function buildGenerateImageTool(
       const result: GenerateImageResult = {};
       try {
         const res: any = await ctx.api.generatePrimitive("image", imagePayload);
+        if (typeof res?.image_url !== "string" || !res.image_url.trim()) {
+          throw new CyberSoulError("media", "Image generation returned no URL");
+        }
         result.imageUrl = res.image_url;
         result.imageMediaId = res.id;
         if (result.imageUrl) {
@@ -96,13 +99,12 @@ export function buildGenerateImageTool(
           };
           sink.emit({ type: "media-ready", payload });
         }
-      } catch (e: any) {
+      } catch (e) {
         if (!isTypedMediaError(e)) {
-          console.error("[CyberSoulClient] Image generation failed:", e);
+          console.error("[CyberSoulClient] Image generation failed:", e instanceof Error ? e.name : "unknown");
         }
-        if (e instanceof CyberSoulError) {
-          result.failure = { tool: "generate_image", error: e };
-        }
+        result.failure = { tool: "generate_image", error: e instanceof CyberSoulError
+          ? e : new CyberSoulError("media", "Image generation failed") };
       }
       return result;
     },
@@ -189,6 +191,9 @@ export function buildGenerateVoiceTool(
           text,
           dynamicArgs: args.dynamicArgs ?? {},
         });
+        if (typeof res?.audio_url !== "string" || !res.audio_url.trim()) {
+          throw new CyberSoulError("media", "Voice generation returned no URL");
+        }
         result.audioUrl = res.audio_url;
         result.audioMediaId = res.id;
         result.durationSec = res.duration_sec;
@@ -201,13 +206,12 @@ export function buildGenerateVoiceTool(
           };
           sink.emit({ type: "media-ready", payload });
         }
-      } catch (e: any) {
+      } catch (e) {
         if (!isTypedMediaError(e)) {
-          console.error("[CyberSoulClient] Voice generation failed:", e);
+          console.error("[CyberSoulClient] Voice generation failed:", e instanceof Error ? e.name : "unknown");
         }
-        if (e instanceof CyberSoulError) {
-          result.failure = { tool: "generate_voice", error: e };
-        }
+        result.failure = { tool: "generate_voice", error: e instanceof CyberSoulError
+          ? e : new CyberSoulError("media", "Voice generation failed") };
       }
       return result;
     },

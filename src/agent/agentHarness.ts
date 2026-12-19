@@ -43,6 +43,7 @@ import type {
   BaseLLMProvider,
   DispatcherIntent,
   InteractParams,
+  LLMToolCall,
   OutfitGiftedPayload,
   PersistedDynamicContext,
   ProactiveParams,
@@ -147,6 +148,17 @@ function voiceToolArgs(intent: DispatcherIntent, text: string) {
   return {
     textForVoice: typeof textForVoice === "string" && textForVoice.trim() ? textForVoice : text,
     dynamicArgs: isRecord(dynamicArgs) ? dynamicArgs : style,
+  };
+}
+
+function assistantToolTurn(calls: LLMToolCall[], content: string, reasoning: string) {
+  return {
+    role: "assistant" as const, content, reasoning_content: reasoning,
+    tool_calls: calls.map((call, index) => ({
+      id: call.id || `call_${index}_${Date.now()}`,
+      type: "function",
+      function: { name: call.name, arguments: call.arguments || "{}" },
+    })),
   };
 }
 
@@ -376,17 +388,33 @@ export class AgentHarness {
   async runProactiveDispatchWithTools(
     promptMessages: Array<{ role: string; content: string }>,
     toolDeclarations: import("../types.js").LLMToolDeclaration[],
+    recall?: (args: Record<string, unknown>) => Promise<unknown>,
   ): Promise<
     | { kind: "skip"; reason: string }
     | { kind: "proceed"; intent: DispatcherIntent }
   > {
     this.assertToolCallingSupported();
-    const result = await this.llm.chat!({
+    let result = await this.llm.chat!({
       messages: promptMessages,
       tools: toolDeclarations,
       maxTokens: 800,
       temperature: 0.5,
     });
+
+    // Allow one read-only lookup. Never run side effects here: proactive
+    // generation still has to pass the host's paid-media authorization.
+    const call = result.toolCalls.find(c => c.name === "recall_chat_history");
+    if (call && recall && !result.toolCalls.some(c => c.name === "skip_proactive")) {
+      const echo = assistantToolTurn([call], result.textResponse, result.reasoningContent ?? "");
+      const hits = await recall(JSON.parse(call.arguments || "{}"));
+      result = await this.llm.chat!({
+        messages: [...promptMessages, echo, {
+          role: "tool", toolCallId: echo.tool_calls[0].id, content: JSON.stringify(hits),
+        }],
+        tools: toolDeclarations.filter(tool => tool.name !== call.name),
+        maxTokens: 800, temperature: 0.5,
+      });
+    }
 
     let parsedIntent = toolCallsToIntent(result.toolCalls);
 
@@ -472,6 +500,7 @@ export class AgentHarness {
     toolRegistry: import("../tools/toolRegistry.js").ToolRegistry,
     toolCtx: ToolContext,
     loopOpts: AgentLoopConfig,
+    allowSkip = false,
   ): Promise<DispatchResult> {
     this.assertToolCallingSupported();
 
@@ -556,6 +585,13 @@ export class AgentHarness {
         break;
       }
 
+      // A skip is terminal, not a request for another inference. A late skip
+      // cannot retract effects (including paid media) from an earlier step.
+      const skip = result.toolCalls.find(call => call.name === "skip_turn");
+      if (allowSkip && skip && !loopDispatchedTools.size && !loopMedia.failures.length) {
+        return { parsedIntent: toolCallsToIntent([skip]), loopDispatchedTools, loopMedia };
+      }
+
       // The loop runs until the LLM stops calling tools (natural
       // completion above) or hits a safety cap (below). We do NOT
       // break early after speak — the LLM is free to call speak,
@@ -596,31 +632,10 @@ export class AgentHarness {
         lastReasoningContent = currentReasoning;
       }
       const echoReasoning = currentReasoning || lastReasoningContent;
-      conversation.push({
-        role: "assistant",
-        content: finalTextResponse || "",
-        // Always present when tool_calls are present (see comment above).
-        // Empty string when neither current nor prior reasoning exists.
-        reasoning_content: echoReasoning,
-        // Attach the raw tool_calls in OpenAI format so the provider
-        // can match them with the tool-result messages below.
-        tool_calls: result.toolCalls.map((c, idx) => ({
-          id: c.id || `call_${idx}_${Date.now()}`,
-          type: "function",
-          function: {
-            name: c.name,
-            arguments: c.arguments || "{}",
-          },
-        })),
-      } as any);
-      totalChars += (conversation[conversation.length - 1] as any).content.length;
-
-      // Synthesize stable IDs for tool calls that didn't have one
-      // (Anthropic native shape). The tool-result messages below
-      // reference these IDs.
-      const callIds = result.toolCalls.map((c, idx) =>
-        c.id || (conversation[conversation.length - 1] as any).tool_calls[idx].id
-      );
+      const echo = assistantToolTurn(result.toolCalls, finalTextResponse || "", echoReasoning);
+      conversation.push(echo);
+      totalChars += echo.content.length;
+      const callIds = echo.tool_calls.map(call => call.id);
 
       // Pre-scan: detect whether this iteration includes voice/image
       // generation alongside speak. This lets us set willGenerateVoice
@@ -775,6 +790,9 @@ export class AgentHarness {
     const speakText = parsedIntent.textResponse?.trim() ?? "";
     if (finalTextResponse && speakText.length === 0) {
       mergeRawTextIntoIntent(parsedIntent, finalTextResponse);
+    }
+    if (loopDispatchedTools.size || loopMedia.failures.length) {
+      delete parsedIntent.shouldSkipInteract;
     }
 
     // Surface cap-hit via the onError hook for telemetry. Non-fatal —

@@ -12,6 +12,7 @@
 
 import {
   buildRecallChatHistoryTool,
+  searchRecallHistory,
   formatRecallTranscript,
   buildRecallChatHistoryDescription,
   DEFAULT_MAX_HITS,
@@ -55,6 +56,21 @@ async function runTests() {
   let failed = 0;
 
   const tests: { name: string; run: () => void | Promise<void> }[] = [
+    {
+      name: "shared keyword recall respects role, inclusive dates and newest-hit cap",
+      run: () => {
+        const rows = [
+          hit("user", "Cafe", "2026-04-04"),
+          hit("assistant", "Cafe", "2026-04-03"),
+          hit("user", "café", "2026-04-03"),
+          hit("user", "CAFE", "2026-04-02"),
+          hit("user", "Cafe", "2026-04-01"),
+        ];
+        const args = { query: [" cafe ", "café"], role: "user" as const, dateTo: "2026-04-03" };
+        assert.deepEqual(searchRecallHistory(rows, { ...args, limit: 2 }), [rows[3], rows[2]]);
+        assert.deepEqual(searchRecallHistory(rows, { ...args, dateFrom: "2026-04-03" }), [rows[2]]);
+      },
+    },
     /* ---------------------------- formatter --------------------------- */
 
     {

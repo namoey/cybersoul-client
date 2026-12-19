@@ -78,8 +78,8 @@ export class ContextManager {
    * `fetchRemoteState` one-liner — kept as a named method so callers
    * don't reach into `api.getState()` directly.
    */
-  async fetchState(): Promise<CharacterState> {
-    return this.api.getState();
+  async fetchState(view?: "memory"): Promise<CharacterState> {
+    return this.api.getState(view);
   }
 
   /**
@@ -154,7 +154,7 @@ export class ContextManager {
 
     let moments: MomentSummary[] = [];
     try {
-      moments = await this.api.getMoments(MAX_MOMENTS_IN_PROMPT);
+      moments = await this.api.getMoments(MAX_MOMENTS_IN_PROMPT, "prompt");
     } catch (e) {
       // Swallow — the prompt builder handles an empty moments list
       // by omitting the [RECENT MOMENTS] block entirely.

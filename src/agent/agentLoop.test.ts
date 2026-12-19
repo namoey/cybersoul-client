@@ -78,6 +78,41 @@ async function runTests() {
 
   const tests: { name: string; run: () => void | Promise<void> }[] = [
     {
+      name: "skip_turn ends a reactive loop before concurrent media or another inference",
+      run: async () => {
+        const llm = new ScriptedLLM([{ textResponse: "", toolCalls: [
+          { name: "skip_turn", arguments: "{}" }, { name: "generate_image", arguments: "{}" },
+        ] }]);
+        let paid = false;
+        const registry = new ToolRegistry([{
+          name: "generate_image", description: "", inputSchema: { type: "object", properties: {} },
+          execute: async () => { paid = true; },
+        }]);
+        const harness = new AgentHarness(llm, new EventStream());
+        const result = await harness.runInteractDispatchLoop([], [], registry, buildToolCtx(), { maxIterations: 5 }, true);
+        assert.equal(result.parsedIntent.shouldSkipInteract, true);
+        assert.equal(llm.callCount, 1);
+        assert.equal(paid, false);
+      },
+    },
+    {
+      name: "a proactive lookup feeds its result back before the final decision",
+      run: async () => {
+        const llm = new ScriptedLLM([
+          { textResponse: "", toolCalls: [{ id: "lookup", name: "recall_chat_history", arguments: '{"query":["cafe"]}' }] },
+          { textResponse: "", toolCalls: [{ name: "speak", arguments: '{"text":"Remember the cafe?"}' }] },
+        ]);
+        const harness = new AgentHarness(llm, new EventStream());
+        const result = await harness.runProactiveDispatchWithTools([], [], async args => {
+          assert.equal(JSON.stringify(args.query), '["cafe"]');
+          return { transcript: "Orchid Cafe" };
+        });
+        assert.equal(result.kind, "proceed");
+        assert.equal(llm.capturedMessages[1][1].toolCallId, "lookup");
+        assert.ok(llm.capturedMessages[1][1].content.includes("Orchid Cafe"));
+      },
+    },
+    {
       name: "proactive gates use the user's timezone, rolling fire count and clamped promises",
       run: () => {
         const quiet = { start: 23, end: 8, timeZone: "Asia/Shanghai" };

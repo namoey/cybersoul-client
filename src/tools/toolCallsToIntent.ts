@@ -158,6 +158,9 @@ export function toolCallsToIntent(toolCalls: LLMToolCall[]): DispatcherIntent {
         }
         break;
       }
+      case "recall_chat_history":
+        // The loop already fed the lookup result to the model; no final action.
+        break;
       case "like_picture": {
         intent.likePreviousPicture = true;
         break;

@@ -5,6 +5,7 @@ import {
   SupportedLLMModel,
   WardrobeItem,
   LikedPicture,
+  MemoryArchive,
   CoreMemory,
   UserCodex,
   LlmMarket,
@@ -78,6 +79,7 @@ export interface OndemandEventPayload {
 
 /** Payload accepted by POST /characters/moments. */
 export interface SaveMomentPayload {
+  archive?: MemoryArchive;
   summary: string;
   date: string;
   time: string;
@@ -218,8 +220,8 @@ export class CyberSoulApi {
    * 401/403 → [CyberSoulAuthError] (character may have been deleted).
    * Other non-2xx → [CyberSoulApiError].
    */
-  async getState(): Promise<CharacterState> {
-    const endpoint = "/api/v1/cyber-soul/state";
+  async getState(view?: "memory"): Promise<CharacterState> {
+    const endpoint = `/api/v1/cyber-soul/state${view === "memory" ? "?view=memory" : ""}`;
     const res = await this.apiFetch(endpoint);
     if (!res.ok) {
       let body: unknown;
@@ -631,13 +633,12 @@ export class CyberSoulApi {
    * conversations in detail — not just the limited key events in
    * `core_memory`.
    *
-   * `limit` caps how many moments are returned (default 10). The
-   * backend returns all moments sorted newest-first; we slice here
-   * to keep the transport layer simple.
+   * The prompt view requests only the latest ten summaries. Keep the
+   * client-side cap for older servers that ignore the query parameter.
    */
-  async getMoments(limit = 10): Promise<MomentSummary[]> {
+  async getMoments(limit = 10, view?: "prompt"): Promise<MomentSummary[]> {
     const res = await this.apiFetch(
-      "/api/v1/cyber-soul/characters/moments",
+      `/api/v1/cyber-soul/characters/moments${view === "prompt" ? "?view=prompt" : ""}`,
     );
     if (!res.ok) {
       throw new Error("Failed to fetch character moments.");
@@ -662,6 +663,8 @@ export class CyberSoulApi {
   async updateCoreMemory(payload: {
     coreMemory: CoreMemory;
     userCodex: UserCodex;
+    memoryRevision?: number;
+    archive?: MemoryArchive;
   }): Promise<void> {
     const res = await this.apiFetch(
       "/api/v1/cyber-soul/characters/core-memory",
@@ -671,7 +674,8 @@ export class CyberSoulApi {
       },
     );
     if (!res.ok) {
-      throw new Error(
+      throw new CyberSoulApiError(
+        "/api/v1/cyber-soul/characters/core-memory", "PATCH", res.status,
         `Failed to update core memory. Status: ${res.status}`,
       );
     }

@@ -119,3 +119,29 @@ The SDK perfectly mirrors the underlying Cyber-Soul backend capabilities via typ
 - `interact(params)`: The primary orchestrated multi-modal dialogue endpoint processing standard human <-> agent chat requests.
 - `ondemandEvent(params)`: Evaluates and triggers an on-demand event, using the LLM to intelligently decide if the character accepts the event and whether an outfit change is appropriate.
 - `consolidateCoreMemory(input)`: Uses edge LLM logic to merge recent events with the character's core memory and synchronizes the updated memory to the remote database.
+
+### Resumable memory archives (1.14)
+
+Deploy the revision-aware Service first. After a confirmed end-turn, use
+`canAutoConsolidate(pendingCount, lastSummaryTimestamp)` (six entries, three
+minutes). Freeze the pending slice and call `summarizeHistory(entries, { strict: true })`.
+Strict mode rejects failed/empty summaries and incompatible backends rather than
+returning a placeholder. Persist the summary and a stable archive ID before
+calling `saveMoment(summary, date, time, pictures, archive)` and
+`consolidateCoreMemory({ events, archive })`. Reuse the same ID across retries;
+advance the local cutoff only on `status: "success"`. A stale memory revision
+causes one fresh read and regeneration, not a replay of the old replacement.
+This durable flow is independent of `historyCompaction`, which only shortens
+the prompt. Hosts still own the archive trigger and retry policy.
+
+Chat context requests `GET /characters/moments?view=prompt` for the latest
+ten dated summaries rather than the full gallery. Archive generation uses
+`GET /state?view=memory` so it does not reload wardrobe, voice and schedule
+data. The regular `getState()` and `getMoments()` calls keep their full views.
+Older servers that ignore the query parameters still return usable responses.
+
+`searchRecallHistory(newestFirst, args)` provides role, time and OR-keyword
+filtering for host-owned transcripts. Register it via `buildRecallChatHistoryTool`
+in `extraTools`. Native proactive dispatch allows one read-only lookup before
+its final decision; it does not run media tools in the lookup step. Reactive
+`allowSkip` honors a native `skip_turn` before dispatching side effects.

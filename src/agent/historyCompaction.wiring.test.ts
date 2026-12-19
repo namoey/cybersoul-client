@@ -18,7 +18,8 @@
  * or LLM calls.
  */
 
-import { CyberSoulClient } from "../client.js";
+import { CyberSoulClient, canAutoConsolidate } from "../client.js";
+import { GenericLLMProvider } from "../llm.provider.js";
 import type {
   CyberSoulClientConfig,
   HistoryEntry,
@@ -156,6 +157,52 @@ async function runTests() {
   let failed = 0;
 
   const tests: { name: string; run: () => void | Promise<void> }[] = [
+    {
+      name: "automatic archive gates count entries and enforce the three-minute gap",
+      run: () => {
+        assert.equal(canAutoConsolidate(5, 0), false);
+        assert.equal(canAutoConsolidate(6, 0), true);
+        assert.equal(canAutoConsolidate(6, 1, 180000), false);
+        assert.equal(canAutoConsolidate(6, 1, 180001), true);
+      },
+    },
+    {
+      name: "strict archive rejects failed summaries and regenerates once after a concurrent write",
+      run: async () => {
+        let revision = 0;
+        const writes: number[] = [];
+        const client = new CyberSoulClient({
+          characterKey: "fixture", backendUrl: "https://fixture.test",
+          llmConfig: { provider: "test", model: "test", apiKey: "fixture" },
+          fetchImpl: async (url, init) => {
+            if (String(url).endsWith("/state?view=memory")) {
+              return Response.json({ data: { memory_revision: revision, core_memory: { relationshipStatus: `version-${revision}` } } });
+            }
+            assert.equal(init?.method, "PATCH");
+            const payload = JSON.parse(String(init?.body));
+            assert.equal(payload.archive.id, "fixture");
+            writes.push(payload.memoryRevision);
+            return Response.json({}, { status: revision++ === 0 ? 409 : 200 });
+          },
+        });
+        const original = GenericLLMProvider.prototype.generate;
+        try {
+          GenericLLMProvider.prototype.generate = async () => { throw new Error("provider failed"); };
+          const failure = await client.summarizeHistory([makeEntry("user", "hi")], { strict: true })
+            .catch((e: Error) => e.message);
+          assert.equal(failure, "provider failed");
+          GenericLLMProvider.prototype.generate = async messages => {
+            assert.ok(JSON.stringify(messages).includes(`version-${revision}`));
+            return JSON.stringify({ coreMemory: { relationshipStatus: "updated" }, userCodex: {} });
+          };
+          const result = await client.consolidateCoreMemory({ events: "test", archive: { id: "fixture" } });
+          assert.equal(result.status, "success", result.error);
+          assert.equal(writes.join(","), "0,1");
+        } finally {
+          GenericLLMProvider.prototype.generate = original;
+        }
+      },
+    },
     {
       name: "3.2 default (no config) — short history uses today's verbatim slice",
       run: async () => {
@@ -330,7 +377,8 @@ async function runTests() {
         for (let i = 0; i < 6; i++) {
           history.push(makeEntry("user", `msg-${i}`));
         }
-        await client.proactiveInteract({ history });
+        const reply = await client.proactiveInteract({ history });
+        assert.equal(reply.isEndTurn, false);
         assert.includes(llm.capturedUserContent!, "[BEFORE THAT");
         assert.includes(llm.capturedUserContent!, "msg-0");
       },

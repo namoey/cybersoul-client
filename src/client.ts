@@ -16,13 +16,14 @@ import {
   UserCodex,
   HistoryEntry,
   LikedPicture,
+  MemoryArchive,
   PersistedDynamicContext,
   SupportedLLMModel,
 } from "./types.js";
 import { supportsStreaming, supportsToolCalling } from "./types.js";
 import { robustJsonParse, decodeLiteralEscapes } from "./utils/json.utils.js";
 import { GenericLLMProvider } from "./llm.provider.js";
-import { CyberSoulError } from "./errors.js";
+import { CyberSoulApiError, CyberSoulError } from "./errors.js";
 import {
   buildConsolidationPromptMessages,
   buildHistoryTranscript,
@@ -114,6 +115,10 @@ function modalityForTool(tool: string): "image" | "voice" | undefined {
   if (tool === "generate_image") return "image";
   if (tool === "generate_voice") return "voice";
   return undefined;
+}
+
+export function canAutoConsolidate(pending: number, lastSummaryAt: number, now = Date.now()): boolean {
+  return pending >= 6 && (lastSummaryAt === 0 || now - lastSummaryAt >= 3 * 60_000);
 }
 
 export class CyberSoulClient {
@@ -785,6 +790,7 @@ export class CyberSoulClient {
             registry,
             toolCtx,
             loopConfig,
+            params.allowSkip === true,
           ));
       } else if (useStreaming) {
         const registry = this.buildTurnToolRegistry(sink, params.extraTools, ctx.state);
@@ -1071,27 +1077,24 @@ export class CyberSoulClient {
       //    the native tool-calling path when opted in (same gate as
       //    interact — see step 4 there).
       //
-      //    Phase 3.3 NOTE: the multi-step agent loop is NOT wired into
-      //    proactive today. Proactive turns are rare + simple (decide
-      //    whether to reach out + what to say); the loop's value is
-      //    reactive side-effects, which proactive doesn't have. The
-      //    agentLoop config is accepted but ignored on this path.
+      //    Proactive decisions permit one read-only history lookup, not the
+      //    reactive side-effect loop.
       const useToolCalling = this.shouldUseToolCalling();
+      const toolCtx = this.buildToolContext(ctx.state, params);
+      const recall = params.extraTools?.find(tool => tool.name === "recall_chat_history");
       const decision = useToolCalling
         ? await harness.runProactiveDispatchWithTools(
             promptMessages,
             this.buildTurnToolRegistry(sink, params.extraTools, ctx.state).buildToolDeclarations()
               .filter(tool => (tool.name !== "generate_image" || ctx.imageAllowed) &&
                 (tool.name !== "generate_voice" || voiceAllowed)),
+            recall ? args => recall.execute(args, toolCtx) : undefined,
           )
         : await harness.runProactiveDispatch(promptMessages);
       if (decision.kind === "skip") {
         return { status: "skipped", reason: decision.reason };
       }
       const parsedIntent = decision.intent;
-
-      // 6. Tool context.
-      const toolCtx = this.buildToolContext(ctx.state, params);
 
       // 7. Persist state in parallel with side effects; wire callbacks.
       const persistedStatePromise = harness.startProactiveStateUpdate(
@@ -1106,6 +1109,7 @@ export class CyberSoulClient {
           text: parsedIntent.textResponse,
           actionText: parsedIntent.actionText,
           metadata: {
+            isEndTurn: parsedIntent.isEndTurn,
             stateUpdate: parsedIntent.stateUpdate,
             followUpInMins: normalizeFollowUpInMins(
               parsedIntent.followUpInMins,
@@ -1137,6 +1141,7 @@ export class CyberSoulClient {
       return {
         status: "success",
         textResponse: parsedIntent.textResponse!,
+        isEndTurn: parsedIntent.isEndTurn,
         actionText: parsedIntent.actionText,
         imageUrl: media?.imageUrl,
         imageMediaId: media?.imageMediaId,
@@ -1329,11 +1334,17 @@ export class CyberSoulClient {
    * injects the same identity/relationship context `interact()` uses so the
    * LLM cannot confuse which party is the AI character vs. the human user.
    */
-  public async summarizeHistory(history: HistoryEntry[]): Promise<string> {
-    if (!history || history.length === 0) return "";
+  public async summarizeHistory(history: HistoryEntry[], options?: { strict?: boolean }): Promise<string> {
+    if (!history || history.length === 0) {
+      if (options?.strict) throw new Error("Empty archive history");
+      return "";
+    }
 
     try {
-      const state = await this.getState();
+      const state = await this.context.fetchState("memory");
+      if (options?.strict && !Number.isSafeInteger(state.memory_revision)) {
+        throw new Error("Memory archives require a revision-aware backend");
+      }
       const identity = deriveSummarizerIdentity(state);
       const contextBlock = buildSummarizerContextBlock(state);
       const transcript = formatHistoryEntries(
@@ -1348,8 +1359,10 @@ export class CyberSoulClient {
       );
 
       const result = await this.llm.generate(promptMessages, 8000, 0.7);
+      if (options?.strict && !result.trim()) throw new Error("Empty memory summary");
       return result.trim();
     } catch (e) {
+      if (options?.strict) throw e;
       console.error("[CyberSoulClient] Summarize History Error:", e);
       return "The two spent some time talking with each other.";
     }
@@ -1363,8 +1376,9 @@ export class CyberSoulClient {
     date: string,
     time: string,
     likedPictures?: LikedPicture[],
+    archive?: MemoryArchive,
   ): Promise<void> {
-    await this.api.saveMoment({ summary, date, time, likedPictures });
+    await this.api.saveMoment({ summary, date, time, likedPictures, archive });
     // Invalidate the moments cache so the next turn sees the newly
     // saved moment instead of the stale 5-min-cached list.
     this.context.invalidateMomentsCache();
@@ -1373,46 +1387,43 @@ export class CyberSoulClient {
   /**
    * Consolidate Core Memory and User Codex using edge LLM logic and sync to remote DB
    */
-  public async consolidateCoreMemory(input: { events: string }): Promise<{
+  public async consolidateCoreMemory(input: { events: string; archive?: MemoryArchive }): Promise<{
     status: string;
     coreMemory?: CoreMemory;
     userCodex?: UserCodex;
     error?: string;
   }> {
     try {
-      const state = await this.getState();
-      const currentMemory = getDefaultCoreMemory(state.core_memory);
-      const currentUserCodex = getDefaultUserCodex(state.user_codex);
-
-      const currentTime = state.current_time
-        ? new Date(state.current_time).toLocaleString("zh-CN", {
-            timeZone: "Asia/Shanghai",
-          })
-        : new Date().toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" });
-
-      const promptMessages = buildConsolidationPromptMessages({
-        currentTime,
-        currentMemory,
-        currentUserCodex,
-        events: input.events,
-      });
-
-      const parsedPayload = await this.dispatchConsolidationLLM(promptMessages);
-      await this.api.updateCoreMemory(parsedPayload);
-
-      // Invalidate the moments cache — core-memory consolidation is
-      // triggered by the same end_turn flow that saves a new moment,
-      // so the cache is likely stale at this point.
-      this.context.invalidateMomentsCache();
-
-      return {
-        status: "success",
-        coreMemory: parsedPayload.coreMemory,
-        userCodex: parsedPayload.userCodex,
-      };
-    } catch (error: any) {
-      console.error("[CyberSoulClient] consolidateCoreMemory Error:", error);
-      return { status: "error", error: error.message };
+      try {
+        return await this.commitMemory(input);
+      } catch (error) {
+        // Regenerate once from fresh state, never replay a stale replacement.
+        if (!(error instanceof CyberSoulApiError) || error.status !== 409) throw error;
+        return await this.commitMemory(input);
+      }
+    } catch (error) {
+      return { status: "error", error: error instanceof Error ? error.message : "Memory consolidation failed" };
     }
+  }
+
+  private async commitMemory(
+    input: { events: string; archive?: MemoryArchive },
+  ): Promise<{ status: string; coreMemory: CoreMemory; userCodex: UserCodex }> {
+    const state = await this.context.fetchState("memory");
+    if (input.archive && !Number.isSafeInteger(state.memory_revision)) {
+      throw new Error("Memory archives require a revision-aware backend");
+    }
+    const promptMessages = buildConsolidationPromptMessages({
+      currentTime: new Date(state.current_time || Date.now()).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" }),
+      currentMemory: getDefaultCoreMemory(state.core_memory),
+      currentUserCodex: getDefaultUserCodex(state.user_codex),
+      events: input.events,
+    });
+    const { coreMemory, userCodex } = await this.dispatchConsolidationLLM(promptMessages);
+    await this.api.updateCoreMemory({
+      coreMemory, userCodex, memoryRevision: state.memory_revision, archive: input.archive,
+    });
+    this.context.invalidateMomentsCache();
+    return { status: "success", coreMemory, userCodex };
   }
 }

@@ -270,6 +270,7 @@ export interface ProactiveParams {
 
 export interface ProactiveResponse {
   status: "success" | "skipped" | "error";
+  isEndTurn?: boolean;
   reason?: string;
   textResponse?: string;
   actionText?: string;
@@ -650,6 +651,7 @@ export interface VoiceModelState {
 
 export interface CharacterState {
   current_time: string;
+  memory_revision?: number;
   active_event?: any;
   next_event?: any;
   active_wardrobe?: any;
@@ -1039,6 +1041,13 @@ export interface ICharacterProfile {
   visualModelId?: string;
   visualCustomConfig?: Record<string, Record<string, unknown>>;
   [key: string]: unknown; // Allow other properties to exist without breaking SDK clients that don't need them fully defined
+}
+
+/** Stable for every retry of one frozen slice of a character's conversation. */
+export interface MemoryArchive {
+  id: string;
+  bindingId?: string;
+  likedMediaIds?: string[];
 }
 
 export interface LikedPicture {

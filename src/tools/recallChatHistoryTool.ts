@@ -226,6 +226,32 @@ export function buildRecallChatHistoryDescription(now: () => Date): string {
 export const DEFAULT_MAX_HITS = 10;
 export const DEFAULT_MAX_TRANSCRIPT_CHARS = 2000;
 
+/** Read newest-first, stop at the requested number of hits, then narrate in order. */
+export function searchRecallHistory(
+  newestFirst: Iterable<RecallChatHistoryHit>,
+  args: RecallChatHistoryArgs,
+): RecallChatHistoryHit[] {
+  const terms = Array.isArray(args.query)
+    ? [...new Set(args.query.filter(term => typeof term === "string").map(term => term.trim().toLowerCase()).filter(Boolean))]
+    : [];
+  const from = args.dateFrom ? Date.parse(args.dateFrom) : NaN;
+  const to = args.dateTo ? Date.parse(args.dateTo) : NaN;
+  const limit = typeof args.limit === "number" && args.limit >= 1
+    ? Math.min(Math.floor(args.limit), DEFAULT_MAX_HITS) : DEFAULT_MAX_HITS;
+  const hits: RecallChatHistoryHit[] = [];
+  for (const { role, content, timestamp } of newestFirst) {
+    if (args.role && role !== args.role) continue;
+    if (timestamp < from || timestamp > to) continue;
+    const text = content.trim();
+    if (!text) continue;
+    const lower = text.toLowerCase();
+    if (terms.length && !terms.some(term => lower.includes(term))) continue;
+    hits.push({ role, content: text, timestamp });
+    if (hits.length >= limit) break;
+  }
+  return hits.reverse();
+}
+
 /**
  * Build the `recall_chat_history` tool.
  *

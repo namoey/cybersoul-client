@@ -748,7 +748,9 @@ export class GenericLLMProvider implements BaseLLMProvider {
     const reasoningContent =
       this.resolvePath(data, 'choices.0.message.reasoning_content') as string ?? '';
 
-    return { textResponse, toolCalls, reasoningContent };
+    const stopReason = this.resolvePath(data, "choices.0.finish_reason") ?? this.resolvePath(data, "stop_reason");
+    return { textResponse, toolCalls, reasoningContent,
+      ...(typeof stopReason === "string" ? { stopReason } : {}) };
   }
 
   /**
@@ -888,6 +890,7 @@ export class GenericLLMProvider implements BaseLLMProvider {
     // passed back to the API" if a prior thinking turn's reasoning is
     // dropped). Mirrors the non-streaming `chat()` extraction.
     let reasoningText = '';
+    let stopReason: string | undefined;
     const toolCallBuffers = new Map<number, { id?: string; name?: string; arguments: string }>();
     const deltaPath = template.streamDeltaPath || 'choices.0.delta.content';
     const deltaPathParts = deltaPath.split('.');
@@ -927,6 +930,7 @@ export class GenericLLMProvider implements BaseLLMProvider {
             }
             yield {
               type: 'message-complete',
+              stopReason,
               textResponse: fullText,
               toolCalls: Array.from(toolCallBuffers.values()).map((buf) => ({
                 id: buf.id,
@@ -948,6 +952,8 @@ export class GenericLLMProvider implements BaseLLMProvider {
             continue;
           }
 
+          const finish = this.resolvePath(chunk, 'choices.0.finish_reason') ?? this.resolvePath(chunk, 'stop_reason');
+          if (typeof finish === 'string') stopReason = finish;
           // Extract text delta.
           const delta = this.resolvePath(chunk, deltaPath);
           if (typeof delta === 'string' && delta.length > 0) {
@@ -998,6 +1004,7 @@ export class GenericLLMProvider implements BaseLLMProvider {
     }
     yield {
       type: 'message-complete',
+      stopReason,
       textResponse: fullText,
       toolCalls: Array.from(toolCallBuffers.values()).map((buf) => ({
         id: buf.id,

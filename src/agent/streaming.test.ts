@@ -65,17 +65,33 @@ async function runTests() {
 
   const tests: { name: string; run: () => void | Promise<void> }[] = [
     {
-      name: "4 streaming — runInteractDispatchStream emits text-delta events for each delta",
+      name: "a truncated stream cannot publish a valid-looking prefix or dispatch its tools",
+      run: async () => {
+        const deltas: string[] = [];
+        const provider = new StubStreamingProvider([
+          { type: "text-delta", delta: "internal" },
+          { type: "message-complete", textResponse: "", stopReason: "length",
+            toolCalls: [{ name: "speak", arguments: '{"text":"prefix"}' }] },
+        ]);
+        const sink = new EventStream().attachLegacy({ onTextDelta: delta => deltas.push(delta) });
+        const result = await new AgentHarness(provider, sink).runInteractDispatchStream([], [])
+          .catch(error => error);
+        assert.equal(result.kind, "invalid-output");
+        assert.equal(deltas.length, 0);
+      },
+    },
+    {
+      name: "streaming withholds provider chunks until the dialogue is validated",
       run: async () => {
         const events: AgentEvent[] = [];
         const sink: { emit(e: AgentEvent): void } = { emit: (e) => events.push(e) };
         const provider = new StubStreamingProvider([
-          { type: "text-delta", delta: "Hello" },
+          { type: "text-delta", delta: '{"textResponse":"Hello' },
           { type: "text-delta", delta: ", " },
-          { type: "text-delta", delta: "world!" },
+          { type: "text-delta", delta: 'world!"}' },
           {
             type: "message-complete",
-            textResponse: "Hello, world!",
+            textResponse: '{"textResponse":"Hello, world!"}',
             toolCalls: [],
           },
         ]);
@@ -83,10 +99,8 @@ async function runTests() {
         const result = await harness.runInteractDispatchStream([], []);
 
         const deltas = events.filter((e: any) => e.type === "text-delta");
-        assert.equal(deltas.length, 3);
-        assert.equal((deltas[0] as any).delta, "Hello");
-        assert.equal((deltas[1] as any).delta, ", ");
-        assert.equal((deltas[2] as any).delta, "world!");
+        assert.equal(deltas.length, 1);
+        assert.equal((deltas[0] as any).delta, "Hello, world!");
         assert.equal(result.parsedIntent.textResponse, "Hello, world!");
       },
     },
@@ -99,7 +113,7 @@ async function runTests() {
           { type: "text-delta", delta: "partial" },
           {
             type: "message-complete",
-            textResponse: "full final text",
+            textResponse: '{"textResponse":"full final text"}',
             toolCalls: [],
           },
         ]);
@@ -129,6 +143,7 @@ async function runTests() {
             type: "message-complete",
             textResponse: "let me check",
             toolCalls: [
+              { id: "tc2", name: "speak", arguments: '{"text":"checked"}' },
               {
                 id: "tc1",
                 name: "update_state",
@@ -147,7 +162,7 @@ async function runTests() {
       },
     },
     {
-      name: "4 streaming — stream error mid-flight retains partial text",
+      name: "stream errors do not publish unvalidated partial text",
       run: async () => {
         const events: AgentEvent[] = [];
         const sink: { emit(e: AgentEvent): void } = { emit: (e) => events.push(e) };
@@ -166,9 +181,9 @@ async function runTests() {
           }
         })();
         const harness = new AgentHarness(provider as any, sink as unknown as EventStream);
-        const result = await harness.runInteractDispatchStream([], []);
-        // Should retain "partial text" despite the error
-        assert.equal(result.parsedIntent.textResponse, "partial text");
+        const result = await harness.runInteractDispatchStream([], []).catch(error => error);
+        assert.equal(result.message, "stream broke");
+        assert.equal(events.length, 0);
       },
     },
     {

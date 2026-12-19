@@ -1,42 +1,7 @@
 /**
- * AgentHarness — the degenerate single-shot loop body for Phase 1.
- *
- * Phase 1 target (see
- * `cybersoul-service/doc/cybersoul-client-agent-harness-tech-approach.md`
- * §3.2). Encapsulates the generic mechanics that today are inlined in
- * `client.ts`'s `interact()` / `proactiveInteract()`:
- *
- *   1. dispatcher LLM call with bounded retry on non-actionable output
- *   2. parallel side-effect dispatch (state PATCH + media + event + gift)
- *   3. event emission via EventStream (text-ready / state-ready /
- *      media-ready / outfit-gifted) with EXACTLY the same timing and
- *      args the legacy code used
- *
- * What stays in `client.ts`:
- *   - prompt assembly (builds the {system,user} message pair per flow)
- *   - per-flow gating (skip checks, allowSkip, assert-actionable,
- *     proactive spam guard)
- *   - response-shape assembly (InteractResponse / ProactiveResponse)
- *
- * This split keeps the public response types in `client.ts` (where
- * callers expect them) while pulling the loop mechanics out into a
- * unit-testable seam. Phase 2 swaps the dispatcher for native tool-
- * calling without touching client.ts's response shaping.
- *
- * CRITICAL — Phase 1 zero-diff guarantee (§5.3):
- *   - The harness's `runInteractDispatch` reproduces
- *     `dispatchInteractWithRetry` byte-for-byte: same 3-attempt cap,
- *     same "hasUsableText || hasMediaIntent || hasSkipIntent" break
- *     condition, same fallback to raw text on parse error, same warn
- *     log format.
- *   - `runInteractSideEffects` reproduces `runInteractMediaTasks` byte-
- *     for-byte: same task list ordering (triggerEvent, giftOutfit,
- *     image, voice), same per-task `.catch` semantics, same
- *     `firstMediaError` / `affected` capture, same Promise.all.
- *   - The `state-ready` event fires via the legacy
- *     `startInteractStateUpdate` pattern: `onStateReady` is wired to
- *     the in-flight PATCH promise with the "fire `{}` even on failure"
- *     behavior from §5.4 item 2.
+ * Provider output must pass the same turn contract before it can trigger
+ * callbacks, state writes or media. A correction is generation only, never
+ * a replay of an already dispatched turn.
  */
 
 import type {
@@ -44,6 +9,9 @@ import type {
   DispatcherIntent,
   InteractParams,
   LLMToolCall,
+  LLMChatResult,
+  LLMConversationMessage,
+  LLMPlainMessage,
   OutfitGiftedPayload,
   PersistedDynamicContext,
   ProactiveParams,
@@ -57,8 +25,8 @@ import {
   buildGiftOutfitTool,
   buildTriggerEventTool,
   buildUpdateStateTool,
-  toolCallsToIntent,
-  mergeRawTextIntoIntent,
+  decideTurn,
+  isTurnTool,
 } from "../tools/index.js";
 import type {
   GenerateImageResult,
@@ -67,17 +35,30 @@ import type {
   TriggerEventResult,
   UpdateStateResult,
 } from "../tools/index.js";
-import { isRecord, robustJsonParse } from "../utils/json.utils.js";
+import { isRecord } from "../utils/json.utils.js";
+import { parseArguments, type TurnMode } from "../tools/extractIntentFromRawText.js";
 import { sanitizeTextForVoice } from "../utils/voice.utils.js";
 import {
   CyberSoulError,
+  CyberSoulInvalidOutputError,
   CyberSoulInsufficientPointsError,
   CyberSoulSensitiveContentError,
   CyberSoulWalletError,
 } from "../errors.js";
 
-/** Bounded retry cap for the dispatcher (§5.4 item 9 — must stay 3). */
-const MAX_DISPATCH_ATTEMPTS = 3;
+const RETRY_TOOLS = "Return one complete final turn now using the declared tools. Call speak for dialogue and include any related actions in this same response. Do not write markup, reasoning or raw text.";
+const RETRY_JSON = "Return one complete JSON object matching the requested schema. Put dialogue in textResponse. No markup, explanation or code fences.";
+
+type Conversation = Array<LLMConversationMessage | LLMPlainMessage>;
+
+// Keep the original human message last. A synthetic user turn would change
+// what the model considers evidence for newly learned user facts.
+function correction(messages: LLMPlainMessage[], instruction: string): LLMPlainMessage[] {
+  const [first, ...rest] = messages;
+  return first?.role === "system"
+    ? [{ ...first, content: `${first.content}\n\n${instruction}` }, ...rest]
+    : [{ role: "system", content: instruction }, ...messages];
+}
 
 /**
  * Result of the dispatcher phase. Mirrors what
@@ -166,59 +147,33 @@ export class AgentHarness {
   constructor(
     private readonly llm: BaseLLMProvider,
     private readonly sink: EventStream,
+    private readonly allowSkip = false,
+    private readonly modalities?: InteractRequestType[],
   ) {}
 
-  /* ============================================================ */
-  /* Phase 1 — dispatcher (single-shot JSON, with retry)          */
-  /* ============================================================ */
+  private get reactiveMode(): TurnMode {
+    return this.allowSkip ? "optional" : "reactive";
+  }
 
-  /**
-   * Reproduce `dispatchInteractWithRetry` byte-for-byte.
-   *
-   * A "non-actionable" parse yields no usable `textResponse` AND no
-   * media intent AND no skip intent — i.e. the LLM hiccuped. Retrying
-   * the generation is far better than silently echoing the user's
-   * own message back as the character's reply.
-   */
-  async runInteractDispatch(
-    promptMessages: Array<{ role: string; content: string }>,
-  ): Promise<DispatchResult> {
-    let parsedIntent: DispatcherIntent = { textResponse: "" };
-    for (let attempt = 1; attempt <= MAX_DISPATCH_ATTEMPTS; attempt++) {
-      const rawLlmResponse = await this.llm.generate(promptMessages, 15000, 0.7);
-
-      try {
-        parsedIntent = robustJsonParse<DispatcherIntent>(
-          rawLlmResponse,
-          "Dispatcher fallback",
-          { textResponse: "", actionText: "", isEndTurn: false },
-        );
-      } catch (e) {
-        console.warn(
-          "[CyberSoulClient] JSON parse failed, falling back to raw text:",
-          e,
-        );
-        parsedIntent = {
-          textResponse: rawLlmResponse.replace(/^[\`\s]+|[\`\s]+$/g, "").trim(),
-        };
-      }
-
-      const hasUsableText =
-        typeof parsedIntent.textResponse === "string" &&
-        parsedIntent.textResponse.trim().length > 0;
-      const hasMediaIntent =
-        !!parsedIntent.imageParams || !!parsedIntent.voiceArgs;
-      const hasSkipIntent = parsedIntent.shouldSkipInteract === true;
-      if (hasUsableText || hasMediaIntent || hasSkipIntent) {
-        break;
-      }
-      console.warn(
-        `[CyberSoulClient] interact produced a non-actionable intent (attempt ${attempt}/${MAX_DISPATCH_ATTEMPTS}); ${
-          attempt < MAX_DISPATCH_ATTEMPTS ? "retrying" : "giving up"
-        }.`,
-      );
+  // One regeneration, before any writes. Never include a malformed output in
+  // the next prompt, and never turn a transport failure into a format retry.
+  private async finalTurn(mode: TurnMode, request: (retry: boolean) => Promise<LLMChatResult>) {
+    for (const retry of [false, true]) {
+      const decision = decideTurn(await request(retry), mode, this.modalities);
+      if (decision.kind !== "invalid") return decision;
     }
-    return { parsedIntent };
+    throw new CyberSoulInvalidOutputError();
+  }
+
+  async runInteractDispatch(promptMessages: LLMPlainMessage[]): Promise<DispatchResult> {
+    const decision = await this.finalTurn(this.reactiveMode, async retry => ({
+      textResponse: await this.llm.generate(
+        retry ? correction(promptMessages, RETRY_JSON) : promptMessages,
+        15000, retry ? 0.2 : 0.7,
+      ),
+      toolCalls: [],
+    }));
+    return { parsedIntent: decision.intent };
   }
 
   /* ============================================================ */
@@ -297,83 +252,19 @@ export class AgentHarness {
     }
   }
 
-  /**
-   * Phase 2 native tool-calling dispatcher (see
-   * cybersoul-service/doc/cybersoul-client-agent-harness-tech-approach.md
-   * §3.3.1 + §4 Phase 2). Replaces the JSON-schema-in-prompt +
-   * robustJsonParse + retry loop with a single `provider.chat()` call
-   * that passes the tool declarations natively.
-   *
-   * Why no retry loop? With constrained decoding (§3.3.1), the
-   * provider guarantees the returned `tool_calls[i].arguments` is
-   * valid JSON conforming to the declared schema. The malformed-JSON
-   * failure class that `dispatchInteractWithRetry` exists to handle
-   * is structurally impossible here.
-   *
-   * Returns the SAME `DispatchResult` shape as `runInteractDispatch`
-   * — `toolCallsToIntent` folds the structured tool calls into a
-   * `DispatcherIntent`, so every downstream consumer
-   * (`runInteractSideEffects`, `startInteractStateUpdate`,
-   * `client.ts` response assembly) is byte-for-byte identical between
-   * the two paths. This is what makes the Phase 2 swap a single
-   * routing decision in client.ts.
-   *
-   * Capability contract: this method checks `supportsToolCalling(
-   * this.llm)` at the top and throws a typed `CyberSoulError` (kind
-   * `"llm-capability-mismatch"`) with actionable guidance if the
-   * provider doesn't implement `chat()`. The harness deliberately
-   * does NOT silently degrade to the JSON-dispatcher here — that
-   * would hide a misconfiguration where the caller opted into
-   * tool-calling (`capabilities.toolCalling === true`) but is using
-   * a provider that doesn't support it.
-   *
-   * @param promptMessages Same {system, user} pair as
-   *   `runInteractDispatch`. NOTE: the system prompt passed here
-   *   SHOULD NOT embed the JSON schema — the prompt-builder variant
-   *   for the tool-calling path is a separate concern (Phase 1.5 /
-   *   Phase 2 follow-up). For Phase 2 as shipped, the same prompt is
-   *   used and the model receives both the embedded schema AND the
-   *   native tool declarations; the native declarations win because
-   *   the provider's constrained-decoding mask takes priority over
-   *   prose instructions. This is acceptable for the shadow-mode
-   *   rollout (§5.5) and a follow-up cleans up the prompt.
-   * @param toolDeclarations The `LLMToolDeclaration[]` built from the
-   *   ToolRegistry.
-   */
+  /** Non-looping native dispatch uses the same validation as the JSON dispatcher. */
   async runInteractDispatchWithTools(
     promptMessages: Array<{ role: string; content: string }>,
     toolDeclarations: import("../types.js").LLMToolDeclaration[],
   ): Promise<DispatchResult> {
     this.assertToolCallingSupported();
-    const result = await this.llm.chat!({
-      messages: promptMessages,
+    const decision = await this.finalTurn(this.reactiveMode, retry => this.llm.chat!({
+      messages: retry ? correction(promptMessages, RETRY_TOOLS) : promptMessages,
       tools: toolDeclarations,
       maxTokens: 15000,
-      temperature: 0.7,
-    });
-
-    // Fold the structured tool calls into the same DispatcherIntent
-    // shape the JSON-dispatcher path produces. Downstream is identical.
-    const parsedIntent = toolCallsToIntent(result.toolCalls);
-
-    // The model may emit text alongside tool calls (or as a pure-text
-    // reply with no tool calls). When toolCallsToIntent already folded
-    // a `speak` into parsedIntent.textResponse, do nothing — the raw
-    // `content` (reasoning for thinking-mode models) must NOT override
-    // it (cybersoul-chat bug 2026-07-31). Otherwise, safely merge the
-    // raw text: recover nested/flat/skip-signal shapes, fall back to
-    // prose as dialogue, but NEVER leak unrecognized JSON. See
-    // mergeRawTextIntoIntent for the full case analysis.
-    const speakText = parsedIntent.textResponse?.trim() ?? "";
-    if (
-      typeof result.textResponse === "string" &&
-      result.textResponse.trim().length > 0 &&
-      speakText.length === 0
-    ) {
-      mergeRawTextIntoIntent(parsedIntent, result.textResponse);
-    }
-
-    return { parsedIntent };
+      temperature: retry ? 0.2 : 0.7,
+    }));
+    return { parsedIntent: decision.intent };
   }
 
   /**
@@ -394,8 +285,9 @@ export class AgentHarness {
     | { kind: "proceed"; intent: DispatcherIntent }
   > {
     this.assertToolCallingSupported();
+    const messages: Conversation = [...promptMessages];
     let result = await this.llm.chat!({
-      messages: promptMessages,
+      messages,
       tools: toolDeclarations,
       maxTokens: 800,
       temperature: 0.5,
@@ -405,50 +297,28 @@ export class AgentHarness {
     // generation still has to pass the host's paid-media authorization.
     const call = result.toolCalls.find(c => c.name === "recall_chat_history");
     if (call && recall && !result.toolCalls.some(c => c.name === "skip_proactive")) {
-      const echo = assistantToolTurn([call], result.textResponse, result.reasoningContent ?? "");
-      const hits = await recall(JSON.parse(call.arguments || "{}"));
-      result = await this.llm.chat!({
-        messages: [...promptMessages, echo, {
+      const args = parseArguments(call);
+      if (args) {
+        const echo = assistantToolTurn([call], "", result.reasoningContent ?? "");
+        const hits = await recall(args);
+        messages.push(echo, {
           role: "tool", toolCallId: echo.tool_calls[0].id, content: JSON.stringify(hits),
-        }],
-        tools: toolDeclarations.filter(tool => tool.name !== call.name),
-        maxTokens: 800, temperature: 0.5,
-      });
+        });
+        result = await this.llm.chat!({
+          messages, tools: toolDeclarations.filter(tool => tool.name !== call.name),
+          maxTokens: 800, temperature: 0.5,
+        });
+      }
     }
 
-    let parsedIntent = toolCallsToIntent(result.toolCalls);
-
-    // Defensive fallback: if the LLM returned NO tool calls but DID
-    // return text content, safely merge it (recover nested/flat/skip-
-    // signal shapes; fall back to prose; never leak unrecognized JSON).
-    // See mergeRawTextIntoIntent for the full case analysis.
-    const speakText = parsedIntent.textResponse?.trim() ?? "";
-    if (
-      typeof result.textResponse === "string" &&
-      result.textResponse.trim().length > 0 &&
-      speakText.length === 0
-    ) {
-      mergeRawTextIntoIntent(parsedIntent, result.textResponse);
-    }
-
-    if (parsedIntent.shouldSkipProactive) {
-      return {
-        kind: "skip",
-        reason: parsedIntent.skipReason || "Character chose not to reach out.",
-      };
-    }
-
-    if (
-      typeof parsedIntent.textResponse !== "string" ||
-      parsedIntent.textResponse.trim().length === 0
-    ) {
-      return {
-        kind: "skip",
-        reason: "LLM produced no textResponse (treated as implicit skip).",
-      };
-    }
-
-    return { kind: "proceed", intent: parsedIntent };
+    const decision = await this.finalTurn("proactive", async retry => retry ? this.llm.chat!({
+      messages: correction(messages, RETRY_TOOLS),
+      tools: toolDeclarations.filter(tool => isTurnTool(tool.name)),
+      maxTokens: 800, temperature: 0.2,
+    }) : result);
+    return decision.kind === "skip"
+      ? { kind: "skip", reason: decision.intent.skipReason || "Character chose not to reach out." }
+      : { kind: "proceed", intent: decision.intent };
   }
 
   /* ============================================================ */
@@ -456,18 +326,8 @@ export class AgentHarness {
   /* ============================================================ */
 
   /**
-   * Phase 3.3 — multi-step agent dispatch loop (see
-   * cybersoul-service/doc/cybersoul-client-agent-harness-tech-approach.md
-   * Phase 3.3). Iterates: call `provider.chat()` → dispatch any tool
-   * calls via the registry → append tool-result messages → repeat.
-   * Terminates when the LLM emits no further tool calls, OR when a
-   * cap (max iterations / max tokens) is hit.
-   *
-   * Returns the SAME `DispatchResult` shape as the single-shot
-   * dispatchers — `toolCallsToIntent` folds ALL accumulated tool
-   * calls across iterations into one `DispatcherIntent`. Downstream
-   * (`runInteractSideEffects`, `client.ts` response assembly) is
-   * identical between single-shot and multi-step paths.
+   * Lookups continue the loop. Built-ins form one terminal batch:
+   * validate everything, then dispatch once without another inference.
    *
    * Tool dispatch reuses the existing `withToolEvents` helper, so
    * `tool-call` / `tool-result` events fire for EVERY tool call
@@ -479,9 +339,7 @@ export class AgentHarness {
    *   - `maxTotalTokensEstimate` (default 50000): best-effort cost
    *     guard using the 4-chars-≈-1-token heuristic.
    *
-   * When a cap fires, the loop terminates with whatever intent has
-   * been accumulated. A warning is logged; the `onError` hook fires
-   * with kind `agent-loop-cap-hit` so telemetry can track it.
+   * A cap without a final decision is not a successful turn.
    *
    * Capability contract: same as `runInteractDispatchWithTools` —
    * pre-check `supportsToolCalling(this.llm)`.
@@ -500,7 +358,7 @@ export class AgentHarness {
     toolRegistry: import("../tools/toolRegistry.js").ToolRegistry,
     toolCtx: ToolContext,
     loopOpts: AgentLoopConfig,
-    allowSkip = false,
+    allowSkip = this.allowSkip,
   ): Promise<DispatchResult> {
     this.assertToolCallingSupported();
 
@@ -510,16 +368,8 @@ export class AgentHarness {
     // Mutable conversation history — we append assistant tool-call
     // echoes + tool-result messages as the loop progresses. Start
     // from the initial prompt pair.
-    const conversation: Array<
-      import("../types.js").LLMConversationMessage |
-      import("../types.js").LLMPlainMessage
-    > = [...promptMessages];
-
-    // Accumulate tool calls across iterations — the final
-    // DispatcherIntent folds them all (e.g. iteration 1 calls
-    // get_state, iteration 2 calls generate_image based on the state).
-    const allToolCalls: import("../types.js").LLMToolCall[] = [];
-    let finalTextResponse = "";
+    const conversation: Conversation = [...promptMessages];
+    let repairing = false;
     // DeepSeek thinking mode: the most recent non-empty reasoning_content
     // seen from the model across iterations. Carried forward onto
     // assistant tool-call echoes when the current turn produced no
@@ -541,11 +391,6 @@ export class AgentHarness {
       giftedOutfit?: OutfitGiftedPayload;
       failures: ToolFailure[];
     } = { failures: [] };
-    // Track whether text-ready has been emitted so a second speak
-    // call (in a subsequent iteration) doesn't create a duplicate
-    // text bubble. The first speak emits text-ready; subsequent
-    // speak calls only update the folded intent's textResponse.
-    let textReadyEmitted = false;
     let totalChars = conversation.reduce(
       (sum, m) => sum + (m.content?.length ?? 0),
       0,
@@ -566,45 +411,27 @@ export class AgentHarness {
       }
 
       const result = await this.llm.chat!({
-        messages: conversation,
-        tools: toolDeclarations,
+        messages: repairing ? correction(conversation, RETRY_TOOLS) : conversation,
+        tools: repairing ? toolDeclarations.filter(tool => isTurnTool(tool.name)) : toolDeclarations,
         maxTokens: 15000,
-        temperature: 0.7,
+        temperature: repairing ? 0.2 : 0.7,
       });
 
-      if (
-        typeof result.textResponse === "string" &&
-        result.textResponse.trim().length > 0
-      ) {
-        finalTextResponse = result.textResponse;
+      const decision = decideTurn(result, allowSkip ? "optional" : "reactive", this.modalities);
+      if (decision.kind === "skip") return { parsedIntent: decision.intent };
+      const lookups = result.toolCalls.filter(call =>
+        !isTurnTool(call.name) && toolRegistry.get(call.name) && parseArguments(call));
+      if (decision.kind === "invalid" && (!lookups.length || repairing)) {
+        if (repairing || iter === maxIterations) throw new CyberSoulInvalidOutputError();
+        repairing = true;
+        totalChars += RETRY_TOOLS.length;
+        continue;
       }
-
-      // No tool calls = natural completion. Model produced a final reply.
-      if (!result.toolCalls || result.toolCalls.length === 0) {
-        termination = "no-tool-calls";
-        break;
+      if (decision.kind === "reply" && !result.toolCalls.length) {
+        return { parsedIntent: decision.intent, loopDispatchedTools, loopMedia };
       }
-
-      // A skip is terminal, not a request for another inference. A late skip
-      // cannot retract effects (including paid media) from an earlier step.
-      const skip = result.toolCalls.find(call => call.name === "skip_turn");
-      if (allowSkip && skip && !loopDispatchedTools.size && !loopMedia.failures.length) {
-        return { parsedIntent: toolCallsToIntent([skip]), loopDispatchedTools, loopMedia };
-      }
-
-      // The loop runs until the LLM stops calling tools (natural
-      // completion above) or hits a safety cap (below). We do NOT
-      // break early after speak — the LLM is free to call speak,
-      // then generate_image, then update_state across multiple
-      // iterations, finishing only when it has nothing left to do.
-      // The textReadyEmitted guard prevents duplicate text bubbles
-      // from a second speak call.
-
-      // Dispatch tools for THIS iteration (below). Set termination if
-      // speak was called so we break after dispatching.
-      // (The dispatch code follows — we can't break before it because
-      // we still need to execute update_state, generate_image, etc.
-      // that arrived alongside speak in the same response.)
+      // Speculative writes alongside a lookup are not a final decision.
+      const calls = lookups.length ? lookups : result.toolCalls;
 
       // Echo the assistant's tool-call turn back into the conversation.
       // OpenAI/DeepSeek REQUIRE the assistant message to carry the
@@ -632,16 +459,16 @@ export class AgentHarness {
         lastReasoningContent = currentReasoning;
       }
       const echoReasoning = currentReasoning || lastReasoningContent;
-      const echo = assistantToolTurn(result.toolCalls, finalTextResponse || "", echoReasoning);
+      const echo = assistantToolTurn(calls, "", echoReasoning);
       conversation.push(echo);
-      totalChars += echo.content.length;
+      totalChars += echo.reasoning_content.length + calls.reduce((n, call) => n + call.arguments.length, 0);
       const callIds = echo.tool_calls.map(call => call.id);
 
       // Pre-scan: detect whether this iteration includes voice/image
       // generation alongside speak. This lets us set willGenerateVoice
       // on the speak text-ready event so the UI can suppress the early
       // text bubble (avoiding the text→voice flicker).
-      const hasVoiceInIteration = result.toolCalls.some(
+      const hasVoiceInIteration = calls.some(
         (c) => c.name === "generate_voice",
       );
 
@@ -649,7 +476,7 @@ export class AgentHarness {
       // concurrently — most tools are independent within one
       // iteration. Errors are captured as JSON error objects so the
       // model can react to them on the next iteration.
-      const toolResultPromises = result.toolCalls.map(async (call) => {
+      const toolResultPromises = calls.map(async (call) => {
         const tool = toolRegistry.get(call.name);
         let resultStr: string;
         if (!tool) {
@@ -658,39 +485,24 @@ export class AgentHarness {
           });
         } else {
           try {
-            // Parse args — constrained decoding guarantees validity.
-            const args = call.arguments
-              ? JSON.parse(call.arguments)
-              : {};
-
-            // Phase 3.3.1 — when the LLM calls speak, emit text-ready
-            // IMMEDIATELY so the UI renders the text bubble before
-            // waiting for media tools. This enables the "text first,
-            // photo next" UX.
-            //
-            // Set willGenerateVoice when generate_voice is also called
-            // in this iteration — the UI uses this to suppress the
-            // early text bubble and show only the voice bubble.
-            //
-            // Suppress text-ready for the SECOND speak call in the
-            // same loop (textReadyEmitted guard) — the first speak
-            // already rendered the bubble.
-            if (call.name === "speak" && !textReadyEmitted) {
-              textReadyEmitted = true;
+            const args = parseArguments(call);
+            if (!args) throw new CyberSoulInvalidOutputError();
+            if (call.name === "speak" && decision.kind === "reply") {
               this.sink.emit({
                 type: "text-ready",
-                text: args.text || "",
-                actionText: args.actionText,
+                text: decision.intent.textResponse!,
+                actionText: decision.intent.actionText,
                 metadata: {
                   willGenerateVoice: hasVoiceInIteration,
                 },
               });
             }
 
+            if (isTurnTool(call.name)) loopDispatchedTools.add(call.name);
             const r = await this.withToolEvents(call.name, args, () =>
               tool.execute(args, toolCtx),
             );
-            resultStr = JSON.stringify(r);
+            resultStr = decision.kind === "reply" ? "" : JSON.stringify(r ?? null);
 
             // Capture media/gift results from inline dispatches so the
             // client can populate the final response without re-running
@@ -718,47 +530,23 @@ export class AgentHarness {
             const toolFailure = (r as { failure?: ToolFailure } | undefined)
               ?.failure;
             if (toolFailure) loopMedia.failures.push(toolFailure);
-
-            // Track that this tool was dispatched by the loop so the
-            // client doesn't re-emit text-ready (for speak), re-PATCH
-            // state (for update_state), or re-run side-effects
-            // (for media/gift/event tools).
-            if (
-              call.name === "speak" ||
-              call.name === "update_state" ||
-              call.name === "generate_image" ||
-              call.name === "generate_voice" ||
-              call.name === "trigger_event" ||
-              call.name === "gift_outfit"
-            ) {
-              loopDispatchedTools.add(call.name);
-            }
           } catch (e) {
+            if (isTurnTool(call.name)) throw e;
             resultStr = JSON.stringify({
               __error: e instanceof Error ? e.message : String(e),
             });
           }
         }
-        // Stash for the conversation + the accumulator.
-        // `errored` = true when the tool execution threw (or the tool
-        // was unknown). Errored calls are fed back to the LLM but
-        // excluded from intent folding to prevent spurious re-attempts.
-        return { call, resultStr, errored: !!resultStr && resultStr.includes('"__error"') };
+        return resultStr;
       });
 
       const toolResults = await Promise.all(toolResultPromises);
 
-      // Append tool-result messages to the conversation + accumulate.
-      // Skip errored tool calls from intent folding — a failed
-      // generate_image must NOT set intent.imageParams (otherwise
-      // the side-effect layer tries to run it again). The error
-      // result IS still fed back to the LLM via the conversation
-      // (so the model can react), but the intent stays clean.
+      if (decision.kind === "reply") {
+        return { parsedIntent: decision.intent, loopDispatchedTools, loopMedia };
+      }
       for (let i = 0; i < toolResults.length; i++) {
-        const { call, resultStr, errored } = toolResults[i];
-        if (!errored) {
-          allToolCalls.push(call);
-        }
+        const resultStr = toolResults[i];
         // Use the stable ID from the assistant message's tool_calls
         // array so the provider can correlate.
         const toolCallId = callIds[i];
@@ -770,9 +558,6 @@ export class AgentHarness {
         totalChars += resultStr.length;
       }
 
-      // The loop continues — the LLM decides when it's done by
-      // returning no tool calls. No early break after speak.
-
       // If this was the last allowed iteration, terminate with the cap.
       if (iter === maxIterations) {
         termination = "max-iterations";
@@ -782,21 +567,6 @@ export class AgentHarness {
       }
     }
 
-    // Fold all accumulated tool calls into the final intent.
-    const parsedIntent = toolCallsToIntent(allToolCalls);
-    // Safely merge any final text the model emitted alongside its tool
-    // calls (recover nested/flat/skip-signal shapes; fall back to prose;
-    // never leak unrecognized JSON). See mergeRawTextIntoIntent.
-    const speakText = parsedIntent.textResponse?.trim() ?? "";
-    if (finalTextResponse && speakText.length === 0) {
-      mergeRawTextIntoIntent(parsedIntent, finalTextResponse);
-    }
-    if (loopDispatchedTools.size || loopMedia.failures.length) {
-      delete parsedIntent.shouldSkipInteract;
-    }
-
-    // Surface cap-hit via the onError hook for telemetry. Non-fatal —
-    // the partial intent still resolves.
     if (termination === "max-iterations" || termination === "max-tokens") {
       // The hook channel is the EventStream's sink. We don't have a
       // direct hook list here; emit a synthetic tool-result that
@@ -811,7 +581,7 @@ export class AgentHarness {
       });
     }
 
-    return { parsedIntent, loopDispatchedTools, loopMedia };
+    throw new CyberSoulInvalidOutputError();
   }
 
   /* ============================================================ */
@@ -825,11 +595,8 @@ export class AgentHarness {
    * they arrive, emitting `text-delta` events through the sink so
    * `CyberSoulAgent` consumers see the "typing" effect in real time.
    *
-   * Returns the SAME `DispatchResult` shape as the non-streaming
-   * dispatchers — downstream (`runInteractSideEffects`, etc.) is
-   * identical. Only the delivery timing of text changes: deltas
-   * stream as they arrive, then the full text is in the returned
-   * `parsedIntent.textResponse`.
+   * Provider chunks are not yet dialogue. Buffer until validation, then
+   * publish only the approved text, never a prefix of a rejected payload.
    *
    * Capability contract: pre-check `supportsStreaming(this.llm)`.
    *
@@ -847,112 +614,63 @@ export class AgentHarness {
       );
     }
 
-    let fullText = "";
-    const allToolCalls: import("../types.js").LLMToolCall[] = [];
-
-    try {
-      for await (const ev of this.llm.chatStream!({
-        messages: promptMessages,
-        tools: toolDeclarations,
-        maxTokens: 15000,
-        temperature: 0.7,
-      })) {
-        switch (ev.type) {
-          case "text-delta":
-            // Stream the delta to consumers immediately. This is the
-            // whole point of Phase 4 — perceived latency drops from
-            // ~5s to ~300ms.
-            this.sink.emit({ type: "text-delta", delta: ev.delta });
-            fullText += ev.delta;
-            break;
-          case "tool-call":
-            if (ev.toolCall) allToolCalls.push(ev.toolCall);
-            break;
-          case "message-complete":
-            // Provider's final assembled text may be more accurate
-            // (e.g. if some deltas were dropped). Prefer it.
-            if (ev.textResponse) fullText = ev.textResponse;
-            if (ev.toolCalls) {
-              allToolCalls.length = 0;
-              allToolCalls.push(...ev.toolCalls);
-            }
-            break;
-          case "tool-call-delta":
-            // Ignore — we wait for the complete tool-call event.
-            break;
-          case "error":
-            console.warn(
-              "[CyberSoulClient] LLM stream warning:",
-              ev.error,
-            );
-            break;
-        }
-      }
-    } catch (e) {
-      // Stream errored mid-flight. If we got partial text, keep it
-      // (better than losing the turn entirely). Re-throw so the
-      // client's outer catch surfaces the typed error.
-      if (fullText.length === 0) throw e;
-      console.warn(
-        "[CyberSoulClient] LLM stream errored mid-flight; using partial text:",
-        e,
-      );
+    const decision = await this.finalTurn(this.reactiveMode, retry => this.readStream(
+      retry ? correction(promptMessages, RETRY_TOOLS) : promptMessages,
+      toolDeclarations,
+    ));
+    if (decision.kind === "reply" && decision.intent.textResponse) {
+      this.sink.emit({ type: "text-delta", delta: decision.intent.textResponse });
     }
-
-    // Fold accumulated tool calls into the intent.
-    const parsedIntent = toolCallsToIntent(allToolCalls);
-
-    // Safely merge the streamed text (recover nested/flat/skip-signal
-    // shapes; fall back to prose; never leak unrecognized JSON). The
-    // streaming path additionally MUST NOT clobber a speak-populated
-    // textResponse — for thinking-mode models fullText is reasoning /
-    // preamble, not the real dialogue. See mergeRawTextIntoIntent.
-    const speakText = parsedIntent.textResponse?.trim() ?? "";
-    if (fullText && fullText.trim().length > 0 && speakText.length === 0) {
-      mergeRawTextIntoIntent(parsedIntent, fullText);
-    }
-
-    return { parsedIntent };
+    return { parsedIntent: decision.intent };
   }
 
-  /**
-   * Reproduce the proactive dispatcher (`dispatchProactiveDecision`)
-   * byte-for-byte. Lower maxTokens (800) + temperature (0.5) than
-   * interact — this is a judgment call, not creative reply.
-   *
-   * Returns the same discriminated union the legacy code returned so
-   * the proactive gating in client.ts stays untouched.
-   */
+  private async readStream(
+    promptMessages: LLMPlainMessage[],
+    toolDeclarations: import("../types.js").LLMToolDeclaration[],
+  ): Promise<LLMChatResult> {
+    let fullText = "";
+    let stopReason: string | undefined;
+    const allToolCalls: import("../types.js").LLMToolCall[] = [];
+
+    for await (const ev of this.llm.chatStream!({
+      messages: promptMessages, tools: toolDeclarations, maxTokens: 15000, temperature: 0.7,
+    })) {
+      switch (ev.type) {
+        case "text-delta":
+          fullText += ev.delta;
+          break;
+        case "tool-call":
+          allToolCalls.push(ev.toolCall);
+          break;
+        case "message-complete":
+          stopReason = ev.stopReason;
+          fullText = ev.textResponse;
+          allToolCalls.length = 0;
+          allToolCalls.push(...ev.toolCalls);
+          break;
+        case "error":
+          throw ev.error;
+      }
+    }
+    return { textResponse: fullText, toolCalls: allToolCalls, stopReason };
+  }
+
   async runProactiveDispatch(
     promptMessages: Array<{ role: string; content: string }>,
   ): Promise<
     | { kind: "skip"; reason: string }
     | { kind: "proceed"; intent: DispatcherIntent }
   > {
-    const rawLlmResponse = await this.llm.generate(promptMessages, 800, 0.5);
-    const parsedIntent = robustJsonParse<DispatcherIntent>(
-      rawLlmResponse,
-      "Proactive fallback",
-    );
-
-    if (parsedIntent.shouldSkipProactive) {
-      return {
-        kind: "skip",
-        reason: parsedIntent.skipReason || "Character chose not to reach out.",
-      };
-    }
-
-    if (
-      typeof parsedIntent.textResponse !== "string" ||
-      parsedIntent.textResponse.trim().length === 0
-    ) {
-      return {
-        kind: "skip",
-        reason: "LLM produced no textResponse (treated as implicit skip).",
-      };
-    }
-
-    return { kind: "proceed", intent: parsedIntent };
+    const decision = await this.finalTurn("proactive", async retry => ({
+      textResponse: await this.llm.generate(
+        retry ? correction(promptMessages, RETRY_JSON) : promptMessages,
+        800, retry ? 0.2 : 0.5,
+      ),
+      toolCalls: [],
+    }));
+    return decision.kind === "skip"
+      ? { kind: "skip", reason: decision.intent.skipReason || "Character chose not to reach out." }
+      : { kind: "proceed", intent: decision.intent };
   }
 
   /* ============================================================ */

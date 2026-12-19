@@ -378,13 +378,8 @@ export interface InteractParams {
   allowSkip?: boolean;
   onTextReady?: (textResponse: string, actionText?: string, metadata?: InteractMetadata) => void;
   /**
-   * Phase 4 — fires for each text delta during a streaming turn.
-   * Only fires when `llmConfig.capabilities.streaming === true` AND
-   * the provider implements `chatStream()`. Non-streaming turns
-   * fire `onTextReady` instead. Callers wanting the "typing" effect
-   * subscribe here; `onTextReady` still fires at the end with the
-   * full text so callers that only want the final text don't need
-   * to handle deltas.
+   * Streaming turns buffer untrusted chunks and emit the validated dialogue
+   * as one delta. `onTextReady` continues to receive the full reply.
    */
   onTextDelta?: (delta: string) => void;
   /**
@@ -807,6 +802,8 @@ export type LLMPlainMessage = { role: string; content: string };
  *  - neither — the model declined to act (treated as skip / non-actionable)
  */
 export interface LLMChatResult {
+  /** Provider finish reason, used to reject a truncated tool batch. */
+  stopReason?: string;
   /** Spoken/assistant text, if any. Empty string when absent. */
   textResponse: string;
   /** Tool calls parsed from the response, if any. Empty array when absent. */

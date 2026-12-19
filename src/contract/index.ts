@@ -70,6 +70,7 @@ export type {
 } from "../types.js";
 
 export { InteractRequestType } from "../types.js";
+export { isDialogueText } from "../tools/extractIntentFromRawText.js";
 export * as proactivePolicy from "../proactive/policy.js";
 export { supportsToolCalling } from "../types.js";
 export { supportsStreaming } from "../types.js";
@@ -91,6 +92,7 @@ export type {
 // Error hierarchy — callers branch on `instanceof CyberSoulError`.
 export {
   CyberSoulError,
+  CyberSoulInvalidOutputError,
   CyberSoulNetworkError,
   CyberSoulTimeoutError,
   CyberSoulAuthError,

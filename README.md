@@ -120,6 +120,24 @@ The SDK perfectly mirrors the underlying Cyber-Soul backend capabilities via typ
 - `ondemandEvent(params)`: Evaluates and triggers an on-demand event, using the LLM to intelligently decide if the character accepts the event and whether an outfit change is appropriate.
 - `consolidateCoreMemory(input)`: Uses edge LLM logic to merge recent events with the character's core memory and synchronizes the updated memory to the remote database.
 
+### Validated conversation turns (1.15)
+
+`interact` and `proactiveInteract` accept a final native tool batch or a
+complete JSON object (classic or nested schema). Dialogue must come from
+`speak.text`, `textResponse`, or a validated voice script. Raw provider prose,
+markup, bare reasons and unknown objects are not dialogue or intentional
+silence. Reactive skip requires `allowSkip: true`. An image-only reply can
+have empty text; never substitute the user's input.
+
+Lookups run before the final decision. Submit `speak` and all related actions
+in the same batch, at most once per tool. The SDK validates the batch before
+publishing callbacks or executing built-in side effects, and stops after the
+final batch. Invalid output can get **one** correction within the loop budget.
+Exhaustion throws `CyberSoulInvalidOutputError` (`kind: "invalid-output"`).
+Hosts should surface the failure, not replay the entire interaction. Streaming
+dispatch buffers provider chunks and emits only validated dialogue in one
+`text-delta`. Low-level provider methods are not a display API.
+
 ### Resumable memory archives (1.14)
 
 Deploy the revision-aware Service first. After a confirmed end-turn, use

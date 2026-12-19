@@ -45,6 +45,13 @@ export class CyberSoulNetworkError extends CyberSoulError {
   }
 }
 
+/** No validated reply or permitted skip after bounded generation. Do not replay the turn. */
+export class CyberSoulInvalidOutputError extends CyberSoulError {
+  constructor() {
+    super("invalid-output", "The model did not return a valid conversation turn.");
+  }
+}
+
 /**
  * The request was aborted because it exceeded the configured
  * `requestTimeoutMs`. A specialization of network error — callers that

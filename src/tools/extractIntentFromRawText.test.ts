@@ -18,9 +18,8 @@
 
 import {
   extractIntentFromRawText,
-  mergeRawTextIntoIntent,
+  decideTurn,
 } from "./extractIntentFromRawText.js";
-import type { DispatcherIntent } from "../types.js";
 
 const assert = {
   equal: (a: any, b: any, msg?: string) => {
@@ -296,64 +295,32 @@ function runTests() {
       },
     },
     {
-      name: "JSON object with no dialogue/media content is a generic no-output signal (skip)",
+      name: "unknown objects are invalid, not an intentional skip",
       run: () => {
-        // GENERIC rule: any valid JSON object the model emitted as text
-        // that contains NO reply content (no textResponse/actionText, no
-        // recognized tool keys, no flat schema) is interpreted as "the
-        // model chose not to reply". This is uniform — no field-name
-        // matching — so it covers bare skip-args ({reason:...}), stray
-        // reasoning objects ({thought:...}), and any future unrecognized
-        // schema. Without this, these shapes leak as raw JSON.
         for (const leak of [
           `{"foo":"bar"}`,            // truly unrelated JSON
           `{"list":[1,2,3]}`,          // array-valued, no dialogue
           `{"thought":"hmm, not sure"}`, // stray reasoning
         ]) {
-          const intent = extractIntentFromRawText(leak);
-          assert.ok(intent, `expected generic no-output for: ${leak}`);
-          assert.equal(intent!.shouldSkipInteract, true, `reactive skip for: ${leak}`);
-          assert.equal(intent!.shouldSkipProactive, true, `proactive skip for: ${leak}`);
-          assert.ok(
-            !intent!.textResponse || intent!.textResponse.trim().length === 0,
-            `must not populate textResponse (would leak): ${leak}`,
-          );
-          assert.ok(
-            typeof intent!.skipReason === "string" && intent!.skipReason.length > 0,
-            `skipReason must stash raw JSON for diagnostics: ${leak}`,
-          );
+          assert.equal(extractIntentFromRawText(leak), null);
         }
       },
     },
     {
       name: "JSON array (not object) returns null — arrays aren't intent objects",
       run: () => {
-        // Arrays aren't objects keyed by field → can't carry an intent.
-        // extractIntentFromRawText returns null; classifyRawText tags them
-        // as "json" so mergeRawTextIntoIntent suppresses them (no leak).
         assert.equal(extractIntentFromRawText(`[1,2,3]`), null);
       },
     },
     {
-      name: "bare {\"reason\":\"...\"} (skip args without tool wrapper) is recovered as a skip — the reported leak",
+      name: "a reason without a skip signal cannot silently end a turn",
       run: () => {
         // The exact user-reported shape (2026-08-10): the model emitted
         // the skip_turn args object as text, WITHOUT the skip_turn wrapper.
         // Previously leaked because recovery returned null and the harness
         // fallback assigned the raw JSON to textResponse.
         const leak = `{"reason":"对方只是简单应和收尾，对话已自然结束，无需再补一句。"}`;
-        const intent = extractIntentFromRawText(leak);
-        assert.ok(intent, "expected bare reason object to be recovered");
-        assert.equal(intent!.shouldSkipInteract, true, "bare reason must map to shouldSkipInteract");
-        assert.equal(intent!.shouldSkipProactive, true, "bare reason must map to shouldSkipProactive");
-        assert.ok(
-          intent!.skipReason && intent!.skipReason.length > 0,
-          "skipReason must carry the reason text",
-        );
-        assert.ok(
-          !intent!.textResponse || intent!.textResponse.trim().length === 0,
-          "bare reason must not populate textResponse (would leak)",
-        );
+        assert.equal(decideTurn({ textResponse: leak, toolCalls: [] }, "optional").kind, "invalid");
       },
     },
     {
@@ -373,54 +340,40 @@ function runTests() {
       },
     },
     {
-      name: "mergeRawTextIntoIntent — unrecognized JSON object becomes a clean skip (no leak)",
+      name: "unframed text, unknown markup and partial state are never dialogue",
       run: () => {
-        // GENERIC guard: any JSON object recovery can't map to dialogue
-        // becomes a no-output skip — never leaks into textResponse.
-        const intent: DispatcherIntent = { textResponse: "" };
-        mergeRawTextIntoIntent(intent, `{"unknown_future_field":"x"}`);
-        assert.equal(
-          intent.textResponse,
-          "",
-          "unrecognized JSON must not leak as textResponse",
-        );
-        assert.equal(
-          intent.shouldSkipInteract,
-          true,
-          "unrecognized JSON object should become a clean skip",
-        );
+        for (const textResponse of [
+          "some reasoning", "<speak>hello</speak><update_state\">", "<new_protocol>test",
+          '{"textResponse":"<future_tool>data</future_tool>"}', '{"textResponse":"broken',
+          '{"stateUpdate":{"temperatureDelta":1}}', '{"skip_turn":"false"}',
+        ]) {
+          assert.equal(decideTurn({ textResponse, toolCalls: [] }, "optional").kind, "invalid");
+        }
       },
     },
     {
-      name: "mergeRawTextIntoIntent — ordinary prose is used as dialogue",
+      name: "a valid speaker field takes precedence over the provider's preamble",
       run: () => {
-        const intent: DispatcherIntent = { textResponse: "" };
-        mergeRawTextIntoIntent(intent, "你好呀，今天天气真不错～");
-        assert.equal(intent.textResponse, "你好呀，今天天气真不错～");
+        const decision = decideTurn({ textResponse: "reasoning", toolCalls: [
+          { name: "speak", arguments: '{"text":"你好呀，今天天气真不错～"}' },
+        ] }, "reactive");
+        assert.ok(decision.kind === "reply" && decision.intent.textResponse === "你好呀，今天天气真不错～");
       },
     },
     {
-      name: "mergeRawTextIntoIntent — recovered no-output intent is merged authoritatively",
+      name: "explicit skip requires permission and the correct channel",
       run: () => {
-        // {"reason":"going quiet"} has no dialogue fields → generic
-        // no-output → skip. skipReason stashes the raw JSON for diagnostics.
-        const intent: DispatcherIntent = { textResponse: "" };
-        mergeRawTextIntoIntent(intent, `{"reason":"going quiet"}`);
-        assert.equal(intent.shouldSkipInteract, true);
-        assert.equal(intent.textResponse, "", "empty textResponse is intentional");
-        assert.ok(
-          typeof intent.skipReason === "string" && intent.skipReason.includes("going quiet"),
-          "skipReason must carry the raw JSON for diagnostics",
-        );
+        const skip = { textResponse: '{"shouldSkipInteract":true}', toolCalls: [] };
+        assert.equal(decideTurn(skip, "optional").kind, "skip");
+        assert.equal(decideTurn(skip, "reactive").kind, "invalid");
+        assert.equal(decideTurn(skip, "proactive").kind, "invalid");
       },
     },
     {
-      name: "mergeRawTextIntoIntent — prose starting with a brace (e.g. action text) is NOT suppressed",
+      name: "natural punctuation in validated dialogue is preserved",
       run: () => {
-        // {smiles} hi is NOT valid JSON → treated as prose → used as dialogue.
-        const intent: DispatcherIntent = { textResponse: "" };
-        mergeRawTextIntoIntent(intent, "{微笑} 你好呀");
-        assert.equal(intent.textResponse, "{微笑} 你好呀");
+        const intent = extractIntentFromRawText('{"textResponse":"{微笑} 3 < 5，收到 <3"}');
+        assert.equal(intent?.textResponse, "{微笑} 3 < 5，收到 <3");
       },
     },
   ];

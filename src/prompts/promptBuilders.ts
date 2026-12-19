@@ -641,7 +641,7 @@ Note: Always include "isEndTurn". If "imageParams", "voiceArgs", "triggerEvent",
   // - Agent: "respond using the available tools." (references native tools)
   const introLine = embedJsonSchemaHint
     ? `The user has sent a message. You must evaluate the context and the user's message, and return a JSON object (no markdown formatting) that dictates the character's multi-modal response.`
-    : `The user has sent a message. Respond using the available tools. Use "speak" for your reply text + action text. Use "update_state" to adjust the relationship temperature or scene. Follow the modality rules below: call permitted media tools in THIS response alongside "speak", never promise a later send. ${allowSkip ? "Only skip when allowed below." : "Do not skip this turn."} Do NOT output JSON or plain text as your message content — always use the tools.`;
+    : `The user has sent a message. Respond using the available tools. If you need a lookup, call it alone first and wait for its result. Then make ONE final response: use "speak" once for dialogue and action text. Include "update_state" and all permitted media or other actions in the SAME response as "speak", each at most once. Never promise a later send. ${allowSkip ? "Only skip when allowed below." : "Do not skip this turn."} Use native tool calls, not markup, JSON or plain text in message content.`;
 
   return `${buildStateContextPrompt(state, {
     systemPromptFragment: inputs.systemPromptFragment,

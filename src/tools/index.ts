@@ -63,5 +63,6 @@ export { toolCallsToIntent } from "./toolCallsToIntent.js";
 
 export {
   extractIntentFromRawText,
-  mergeRawTextIntoIntent,
+  decideTurn,
+  isTurnTool,
 } from "./extractIntentFromRawText.js";

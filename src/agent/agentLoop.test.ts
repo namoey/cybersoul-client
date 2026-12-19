@@ -21,7 +21,7 @@ import { InteractRequestType } from "../types.js";
 import * as policy from "../proactive/policy.js";
 import { EventStream } from "./eventStream.js";
 import { ToolRegistry } from "../tools/toolRegistry.js";
-import { CyberSoulInsufficientPointsError } from "../errors.js";
+import { CyberSoulInsufficientPointsError, CyberSoulInvalidOutputError } from "../errors.js";
 import type { AgentEvent, Tool } from "./types.js";
 import type {
   BaseLLMProvider,
@@ -77,6 +77,60 @@ async function runTests() {
   let failed = 0;
 
   const tests: { name: string; run: () => void | Promise<void> }[] = [
+    {
+      name: "validate the whole batch before callbacks or effects; conclude on the corrected speak",
+      run: async () => {
+        const effects: string[] = [];
+        const tools = ["speak", "generate_image", "generate_voice", "update_state"].map(name => ({
+          name, description: name, inputSchema: {},
+          execute: async () => { effects.push(name); return {}; },
+        }));
+        const speech = { name: "speak", arguments: '{"text":"ready"}' };
+        const batch = [
+          speech, { name: "generate_image", arguments: '{"scene":"cafe"}' },
+          { name: "update_state", arguments: '{"stateUpdate":{"temperatureDelta":1}}' },
+        ];
+        const llm = new ScriptedLLM([
+          { textResponse: "", toolCalls: [...batch, { name: "generate_voice", arguments: '{"textForVoice":"<bad>"}' }] },
+          { textResponse: "internal", toolCalls: [...batch, { name: "generate_voice", arguments: '{"textForVoice":"ready"}' }] },
+          { textResponse: "", toolCalls: batch },
+        ]);
+        const sink = new EventStream();
+        const displayed: string[] = [];
+        sink.attachLegacy({ onTextReady: text => displayed.push(text) });
+        const result = await new AgentHarness(llm, sink).runInteractDispatchLoop(
+          [], tools, new ToolRegistry(tools), buildToolCtx(), { maxIterations: 5 },
+        );
+        assert.equal(llm.callCount, 2);
+        assert.equal(displayed.join(), "ready");
+        assert.equal(effects.sort().join(), "generate_image,generate_voice,speak,update_state");
+        assert.equal(result.parsedIntent.textResponse, "ready");
+        assert.ok(!JSON.stringify(llm.capturedMessages[1]).includes("<bad>"));
+      },
+    },
+    {
+      name: "malformed native and classic responses fail explicitly after one repair, never skip",
+      run: async () => {
+        const llm = new ScriptedLLM([
+          { textResponse: "<speak>oops</speak><state", toolCalls: [] },
+          { textResponse: '{"unknown":"bad"}', toolCalls: [] },
+        ]);
+        let generations = 0;
+        llm.generate = async () => { generations++; return '{"reason":"not a skip"}'; };
+        const harness = new AgentHarness(llm, new EventStream(), true);
+        for (const run of [
+          () => harness.runInteractDispatch([]),
+          () => harness.runProactiveDispatch([]),
+          () => harness.runInteractDispatchWithTools([], []),
+          () => harness.runProactiveDispatchWithTools([], []),
+        ]) {
+          const outcome = await run().catch(error => error);
+          assert.ok(outcome instanceof CyberSoulInvalidOutputError);
+        }
+        assert.equal(generations, 4);
+        assert.equal(llm.callCount, 4);
+      },
+    },
     {
       name: "skip_turn ends a reactive loop before concurrent media or another inference",
       run: async () => {
@@ -197,7 +251,7 @@ async function runTests() {
         const events: AgentEvent[] = [];
         const sink: { emit(e: AgentEvent): void } = { emit: (e) => events.push(e) };
         const llm = new ScriptedLLM([
-          { textResponse: "hi", toolCalls: [] },
+          { textResponse: '{"textResponse":"hi"}', toolCalls: [] },
         ]);
         const harness = new AgentHarness(llm as any, sink as unknown as EventStream);
         const registry = new ToolRegistry();
@@ -226,7 +280,7 @@ async function runTests() {
             ],
           },
           // Iter 2: model produces final reply
-          { textResponse: "Got it!", toolCalls: [] },
+          { textResponse: '{"textResponse":"Got it!"}', toolCalls: [] },
         ]);
         const harness = new AgentHarness(llm as any, sink as unknown as EventStream);
 
@@ -295,7 +349,8 @@ async function runTests() {
           registry,
           buildToolCtx(),
           { maxIterations: 3 },
-        );
+        ).then(() => { throw new Error("Expected iteration cap failure"); },
+          error => assert.ok(error instanceof CyberSoulInvalidOutputError));
 
         // Should stop after 3 iterations
         assert.equal(llm.callCount, 3);
@@ -338,7 +393,8 @@ async function runTests() {
           registry,
           buildToolCtx(),
           { maxIterations: 10, maxTotalTokensEstimate: 50 },
-        );
+        ).then(() => { throw new Error("Expected token cap failure"); },
+          error => assert.ok(error instanceof CyberSoulInvalidOutputError));
 
         // Should have stopped early due to token cap, before reaching 10 iters
         assert.ok(llm.callCount < 10, `Expected early termination, got ${llm.callCount} calls`);
@@ -361,7 +417,7 @@ async function runTests() {
             textResponse: "",
             toolCalls: [{ id: "c1", name: "failing_tool", arguments: "{}" }],
           },
-          { textResponse: "sorry it failed", toolCalls: [] },
+          { textResponse: '{"textResponse":"sorry it failed"}', toolCalls: [] },
         ]);
         const harness = new AgentHarness(llm as any, sink as unknown as EventStream);
         const registry = new ToolRegistry([
@@ -395,7 +451,7 @@ async function runTests() {
       },
     },
     {
-      name: "3.3 loop — unknown tool call produces error result, doesn't crash",
+      name: "unknown tool requests a correction without forwarding invalid arguments",
       run: async () => {
         const events: AgentEvent[] = [];
         const sink: { emit(e: AgentEvent): void } = { emit: (e) => events.push(e) };
@@ -404,7 +460,7 @@ async function runTests() {
             textResponse: "",
             toolCalls: [{ id: "c1", name: "nonexistent_tool", arguments: "{}" }],
           },
-          { textResponse: "ok", toolCalls: [] },
+          { textResponse: '{"textResponse":"ok"}', toolCalls: [] },
         ]);
         const harness = new AgentHarness(llm as any, sink as unknown as EventStream);
         const registry = new ToolRegistry(); // empty — no tools registered
@@ -418,8 +474,8 @@ async function runTests() {
         );
 
         const iter2Messages = llm.capturedMessages[1];
-        const toolMsg = iter2Messages.find((m: any) => m.role === "tool");
-        assert.ok(toolMsg.content.includes("Unknown tool"));
+        assert.ok(!JSON.stringify(iter2Messages).includes("nonexistent_tool"));
+        assert.equal(llm.callCount, 2);
         assert.equal(result.parsedIntent.textResponse, "ok");
       },
     },
@@ -546,7 +602,7 @@ async function runTests() {
               { id: "c1", name: "generate_video", arguments: '{"prompt":"a clip"}' },
             ],
           },
-          { textResponse: "done", toolCalls: [] },
+          { textResponse: '{"textResponse":"done"}', toolCalls: [] },
         ]);
         const harness = new AgentHarness(llm as any, sink as unknown as EventStream);
         const walletErr = new CyberSoulInsufficientPointsError(
@@ -603,6 +659,7 @@ async function runTests() {
           registry,
           buildToolCtx(),
           {},
+          true,
         );
 
         // Recovery should map skip_turn → shouldSkipInteract + skipReason.

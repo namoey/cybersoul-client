@@ -22,8 +22,9 @@ import {
 } from "./types.js";
 import { supportsStreaming, supportsToolCalling } from "./types.js";
 import { robustJsonParse, decodeLiteralEscapes } from "./utils/json.utils.js";
+import { isDialogueText } from "./tools/extractIntentFromRawText.js";
 import { GenericLLMProvider } from "./llm.provider.js";
-import { CyberSoulApiError, CyberSoulError } from "./errors.js";
+import { CyberSoulApiError, CyberSoulError, CyberSoulInvalidOutputError } from "./errors.js";
 import {
   buildConsolidationPromptMessages,
   buildHistoryTranscript,
@@ -548,39 +549,6 @@ export class CyberSoulClient {
   }
 
   /**
-   * Fail fast instead of echoing the user's own message back as the
-   * character's reply. The `: params.userMessage` fallback used in
-   * `resolveInteractText` is only ever reached for media-only turns now.
-   *
-   * (§5.4 item 9 — must stay throw-on-non-actionable.)
-   */
-  private assertInteractIntentActionable(parsedIntent: DispatcherIntent): void {
-    const finalHasUsableText =
-      typeof parsedIntent.textResponse === "string" &&
-      parsedIntent.textResponse.trim().length > 0;
-    const finalHasMediaIntent =
-      !!parsedIntent.imageParams || !!parsedIntent.voiceArgs;
-    if (!finalHasUsableText && !finalHasMediaIntent) {
-      throw new Error(
-        "LLM returned a non-actionable response (no usable textResponse and no media intent). " +
-          "This can happen when: (1) the classic JSON-dispatcher path failed to parse the LLM's JSON after 3 retries, " +
-          "(2) the agent loop hit maxIterations without the model ever calling speak/generate_image/generate_voice, or " +
-          "(3) the LLM template/provider is misconfigured. Check LLM template/provider alignment.",
-      );
-    }
-  }
-
-  private resolveInteractText(
-    parsedIntent: DispatcherIntent,
-    userMessage: string,
-  ): string {
-    return typeof parsedIntent.textResponse === "string" &&
-      parsedIntent.textResponse.trim().length > 0
-      ? decodeLiteralEscapes(parsedIntent.textResponse)
-      : userMessage;
-  }
-
-  /**
    * Emit `text-ready` via the EventStream. Same gating as the legacy
    * `emitInteractTextReady` — only fires when there's text or action
    * to deliver.
@@ -739,18 +707,8 @@ export class CyberSoulClient {
 
       // 3. Fresh per-turn event sink + harness.
       const sink = this.newSink(params);
-      const harness = new AgentHarness(this.llm, sink);
+      const harness = new AgentHarness(this.llm, sink, params.allowSkip === true, ctx.types);
 
-      // 4. Dispatcher LLM call. Three dispatch paths, in priority order:
-      //    a) Phase 4 streaming — when capabilities.streaming === true
-      //       AND provider implements chatStream(). Text arrives as
-      //       deltas via text-delta events.
-      //    b) Phase 2 tool-calling — when capabilities.toolCalling ===
-      //       true. Single-shot OR multi-step loop (Phase 3.3) when
-      //       agentLoop is set.
-      //    c) Phase 1 JSON-dispatcher — the default, zero-diff for
-      //       existing consumers.
-      //    See §4 + §5.3 (feature-flagged, default off).
       const useStreaming = this.shouldUseStreaming();
       const useToolCalling = this.shouldUseToolCalling();
       const loopConfig = this.resolveAgentLoopConfig(params.agentLoop);
@@ -776,9 +734,14 @@ export class CyberSoulClient {
       // non-streaming `chat()` per iteration). Callers who want
       // streaming more than multi-step tools should leave `agentLoop`
       // unset.
-      if (useToolCalling && loopConfig) {
-        const registry = this.buildTurnToolRegistry(sink, params.extraTools, ctx.state);
-        const declarations = registry.buildToolDeclarations();
+      const registry = useToolCalling || useStreaming
+        ? this.buildTurnToolRegistry(sink, params.extraTools, ctx.state) : undefined;
+      const declarations = registry?.buildToolDeclarations().filter(tool =>
+        tool.name !== "skip_proactive" &&
+        (tool.name !== "skip_turn" || params.allowSkip) &&
+        (tool.name !== "generate_image" || ctx.types.includes(InteractRequestType.IMAGE)) &&
+        (tool.name !== "generate_voice" || ctx.types.includes(InteractRequestType.VOICE))) ?? [];
+      if (useToolCalling && loopConfig && registry) {
         const toolCtx = this.buildToolContext(ctx.state, params);
         // Phase 3.3 — multi-step agent loop. The loop dispatches
         // side-effect tools inline (image, voice, etc.) and tracks
@@ -790,18 +753,13 @@ export class CyberSoulClient {
             registry,
             toolCtx,
             loopConfig,
-            params.allowSkip === true,
           ));
       } else if (useStreaming) {
-        const registry = this.buildTurnToolRegistry(sink, params.extraTools, ctx.state);
-        const declarations = registry.buildToolDeclarations();
         ({ parsedIntent } = await harness.runInteractDispatchStream(
           promptMessages,
           declarations,
         ));
       } else if (useToolCalling) {
-        const registry = this.buildTurnToolRegistry(sink, params.extraTools, ctx.state);
-        const declarations = registry.buildToolDeclarations();
         ({ parsedIntent } = await harness.runInteractDispatchWithTools(
           promptMessages,
           declarations,
@@ -823,7 +781,9 @@ export class CyberSoulClient {
         };
       }
 
-      this.assertInteractIntentActionable(parsedIntent);
+      if (!parsedIntent.textResponse && !parsedIntent.imageParams) {
+        throw new CyberSoulInvalidOutputError();
+      }
 
       // 6. Tool context — closed over by every tool executor.
       const toolCtx = this.buildToolContext(ctx.state, params);
@@ -857,10 +817,7 @@ export class CyberSoulClient {
       //    SKIP if the loop already emitted text-ready when it
       //    dispatched the speak tool inline — otherwise the panel
       //    gets two text-ready events and renders duplicate bubbles.
-      const resolvedTextResponse = this.resolveInteractText(
-        parsedIntent,
-        params.userMessage,
-      );
+      const resolvedTextResponse = decodeLiteralEscapes(parsedIntent.textResponse ?? "");
       const willGenerateVoice =
         ctx.types.includes(InteractRequestType.VOICE) &&
         (!ctx.isAuto || !!parsedIntent.voiceArgs);
@@ -917,7 +874,7 @@ export class CyberSoulClient {
 
       return {
         status: "success",
-        textResponse: resolvedTextResponse || "...",
+        textResponse: resolvedTextResponse,
         actionText: decodeLiteralEscapes(parsedIntent.actionText || ""),
         // When the loop dispatched media inline, the side-effect layer
         // skipped those tools. Use the loop's captured results so the
@@ -1086,7 +1043,8 @@ export class CyberSoulClient {
         ? await harness.runProactiveDispatchWithTools(
             promptMessages,
             this.buildTurnToolRegistry(sink, params.extraTools, ctx.state).buildToolDeclarations()
-              .filter(tool => (tool.name !== "generate_image" || ctx.imageAllowed) &&
+              .filter(tool => tool.name !== "skip_turn" &&
+                (tool.name !== "generate_image" || ctx.imageAllowed) &&
                 (tool.name !== "generate_voice" || voiceAllowed)),
             recall ? args => recall.execute(args, toolCtx) : undefined,
           )
@@ -1359,7 +1317,7 @@ export class CyberSoulClient {
       );
 
       const result = await this.llm.generate(promptMessages, 8000, 0.7);
-      if (options?.strict && !result.trim()) throw new Error("Empty memory summary");
+      if (!isDialogueText(result)) throw new CyberSoulInvalidOutputError();
       return result.trim();
     } catch (e) {
       if (options?.strict) throw e;

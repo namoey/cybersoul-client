@@ -66,7 +66,7 @@ import type {
   TriggerEventResult,
   UpdateStateResult,
 } from "../tools/index.js";
-import { robustJsonParse } from "../utils/json.utils.js";
+import { isRecord, robustJsonParse } from "../utils/json.utils.js";
 import { sanitizeTextForVoice } from "../utils/voice.utils.js";
 import {
   CyberSoulError,
@@ -140,6 +140,14 @@ export interface InteractSideEffectResult {
   triggeredEvent?: NonNullable<DispatcherIntent["triggerEvent"]>;
   firstMediaError: CyberSoulError | null;
   affected: Array<"image" | "voice">;
+}
+
+function voiceToolArgs(intent: DispatcherIntent, text: string) {
+  const { textForVoice, dynamicArgs, ...style } = intent.voiceArgs ?? {};
+  return {
+    textForVoice: typeof textForVoice === "string" && textForVoice.trim() ? textForVoice : text,
+    dynamicArgs: isRecord(dynamicArgs) ? dynamicArgs : style,
+  };
 }
 
 export class AgentHarness {
@@ -1149,18 +1157,11 @@ export class AgentHarness {
       ctx.types.includes(InteractRequestType.VOICE) &&
       (!ctx.isAuto || !!parsedIntent.voiceArgs);
     if (shouldGenerateVoice) {
-      const normalizedVoiceArgs =
-        parsedIntent.voiceArgs && typeof parsedIntent.voiceArgs === "object"
-          ? (parsedIntent.voiceArgs as Record<string, unknown>)
-          : {};
-      const voiceArgs = {
-        textForVoice: resolvedTextResponse,
-        dynamicArgs: normalizedVoiceArgs,
-      };
+      const voiceArgs = voiceToolArgs(parsedIntent, resolvedTextResponse);
 
       const generateVoice = buildGenerateVoiceTool(this.sink);
       tasks.push(
-        this.withToolEvents("generate_voice", voiceArgs as unknown as Record<string, unknown>, () =>
+        this.withToolEvents("generate_voice", voiceArgs, () =>
           generateVoice.execute(voiceArgs, toolCtx),
         )
           .then((r: GenerateVoiceResult) => {
@@ -1187,58 +1188,17 @@ export class AgentHarness {
     };
   }
 
-  /**
-   * Reproduce the proactive image task (`runProactiveImageTask`)
-   * byte-for-byte. Single image branch only (voice is forced off for
-   * proactive turns). Returns the typed media failure for in-band
-   * surfacing.
-   */
-  async runProactiveImageTask(
+  async runProactiveMediaTask(
+    kind: "image" | "voice",
     parsedIntent: DispatcherIntent,
     toolCtx: ToolContext,
-  ): Promise<{
-    imageUrl?: string;
-    imageMediaId?: string;
-    mediaError: CyberSoulError | null;
-    affected: Array<"image" | "voice">;
-  }> {
-    const affected: Array<"image" | "voice"> = [];
-    if (!parsedIntent.imageParams) {
-      return {
-        imageUrl: undefined,
-        imageMediaId: undefined,
-        mediaError: null,
-        affected,
-      };
+  ): Promise<GenerateImageResult & GenerateVoiceResult> {
+    if (kind === "image") {
+      return buildGenerateImageTool(this.sink).execute(parsedIntent.imageParams, toolCtx);
     }
-
-    const generateImage = buildGenerateImageTool(this.sink);
-    const r = await generateImage.execute(
-      parsedIntent.imageParams as Record<string, unknown>,
-      toolCtx,
+    return buildGenerateVoiceTool(this.sink).execute(
+      voiceToolArgs(parsedIntent, parsedIntent.textResponse ?? ""), toolCtx,
     );
-
-    let mediaError: CyberSoulError | null = null;
-    if (r.failure) {
-      const e = r.failure.error;
-      // Retain ANY typed CyberSoulError so the proactive path also
-      // surfaces non-wallet/non-sensitive failures in-band (see the
-      // matching change in runInteractSideEffects). buildMediaError
-      // maps the un-typed ones to `kind: "unknown"`.
-      if (e instanceof CyberSoulError) {
-        mediaError = e;
-        affected.push("image");
-      } else {
-        // Legacy: non-typed errors are already logged inside the tool.
-      }
-    }
-
-    return {
-      imageUrl: r.imageUrl,
-      imageMediaId: r.imageMediaId,
-      mediaError,
-      affected,
-    };
   }
 
   /**

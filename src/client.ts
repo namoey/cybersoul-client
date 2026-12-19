@@ -506,6 +506,7 @@ export class CyberSoulClient {
     requestedOthers: InteractRequestType[],
     params: InteractParams,
   ): Promise<Array<{ role: string; content: string }>> {
+    const embedJsonSchemaHint = !this.shouldUseToolCalling() || params.embedJsonSchemaHint === true;
     const systemPrompt = buildInteractSystemPrompt({
       state,
       availableOutfits,
@@ -514,13 +515,7 @@ export class CyberSoulClient {
       requestedOthers,
       allowSkip: params.allowSkip === true,
       systemPromptFragment: params.systemPromptFragment,
-      // Phase 5 — the JSON schema hint is REQUIRED on the classic
-      // JSON-dispatcher path (the LLM has no tool declarations, so it
-      // MUST see the schema to produce valid JSON). It's OMITTED on
-      // the tool-calling path (native tool declarations replace it).
-      // Default: false when tool-calling (omit), true when classic.
-      embedJsonSchemaHint:
-        this.shouldUseToolCalling() ? (params.embedJsonSchemaHint ?? false) : true,
+      embedJsonSchemaHint,
     });
 
     // Phase 3.2 — use the configured HistoryCompactor when enabled,
@@ -534,6 +529,7 @@ export class CyberSoulClient {
     const userName = state.dynamic_context?.userNickname || "User";
 
     const userContent = buildInteractUserMessage({
+      embedJsonSchemaHint,
       userMessage: params.userMessage,
       localContext: params.localContext,
       transcript,
@@ -616,18 +612,17 @@ export class CyberSoulClient {
     state: CharacterState,
     availableOutfits: string,
     imageAllowed: boolean,
+    voiceAllowed: boolean,
     params: ProactiveParams,
   ): Promise<Array<{ role: string; content: string }>> {
+    const embedJsonSchemaHint = !this.shouldUseToolCalling() || params.embedJsonSchemaHint === true;
     const systemPrompt = buildProactiveSystemPrompt({
       state,
       availableOutfits,
       imageAllowed,
+      voiceAllowed,
       systemPromptFragment: params.systemPromptFragment,
-      // Phase 5 — same gate as interact: omit the JSON schema hint
-      // when tool-calling is active (native tool declarations replace
-      // it); force it on for the classic path.
-      embedJsonSchemaHint:
-        this.shouldUseToolCalling() ? (params.embedJsonSchemaHint ?? false) : true,
+      embedJsonSchemaHint,
     });
 
     // Phase 3.2 — same compaction-aware transcript build as interact.
@@ -638,6 +633,7 @@ export class CyberSoulClient {
     );
 
     const userContent = buildProactiveUserMessage({
+      embedJsonSchemaHint,
       localContext: params.localContext,
       transcript,
     });
@@ -1057,10 +1053,12 @@ export class CyberSoulClient {
       const ctx = await this.context.prepareProactive(params);
 
       // 3. Build the LLM prompt.
+      const voiceAllowed = params.allowVoice === true && ctx.types.includes(InteractRequestType.VOICE);
       const promptMessages = await this.buildProactivePromptMessages(
         ctx.state,
         ctx.availableOutfits,
         ctx.imageAllowed,
+        voiceAllowed,
         params,
       );
 
@@ -1082,7 +1080,9 @@ export class CyberSoulClient {
       const decision = useToolCalling
         ? await harness.runProactiveDispatchWithTools(
             promptMessages,
-            this.buildTurnToolRegistry(sink, params.extraTools, ctx.state).buildToolDeclarations(),
+            this.buildTurnToolRegistry(sink, params.extraTools, ctx.state).buildToolDeclarations()
+              .filter(tool => (tool.name !== "generate_image" || ctx.imageAllowed) &&
+                (tool.name !== "generate_voice" || voiceAllowed)),
           )
         : await harness.runProactiveDispatch(promptMessages);
       if (decision.kind === "skip") {
@@ -1114,31 +1114,34 @@ export class CyberSoulClient {
         });
       }
 
-      // 9. Side effects: outfit acquisition + optional image. Failures
+      // 9. Side effects: outfit acquisition + at most one allowed medium. Failures
       //    are captured (not thrown) so a partial hiccup never aborts
       //    the proactive turn.
       const giftOutfitPromise = harness.runProactiveGiftOutfit(
         parsedIntent,
         toolCtx,
       );
-      const imageResult = await harness.runProactiveImageTask(
-        parsedIntent,
-        toolCtx,
-      );
+      const kind = voiceAllowed && parsedIntent.voiceArgs ? "voice"
+        : ctx.imageAllowed && parsedIntent.imageParams ? "image" : null;
+      const media = kind && (!params.authorizeMedia || await params.authorizeMedia(kind))
+        ? await harness.runProactiveMediaTask(kind, parsedIntent, toolCtx)
+        : undefined;
 
       const persistedDynamicContext =
         (await persistedStatePromise) ?? undefined;
       const giftedOutfit = (await giftOutfitPromise) ?? undefined;
-      const mediaError = imageResult.mediaError
-        ? buildMediaError(imageResult.mediaError, imageResult.affected)
+      const mediaError = media?.failure && kind
+        ? buildMediaError(media.failure.error, [kind])
         : undefined;
 
       return {
         status: "success",
         textResponse: parsedIntent.textResponse!,
         actionText: parsedIntent.actionText,
-        imageUrl: imageResult.imageUrl,
-        imageMediaId: imageResult.imageMediaId,
+        imageUrl: media?.imageUrl,
+        imageMediaId: media?.imageMediaId,
+        audioUrl: media?.audioUrl,
+        audioMediaId: media?.audioMediaId,
         stateUpdate: parsedIntent.stateUpdate,
         persistedDynamicContext,
         followUpInMins: normalizeFollowUpInMins(parsedIntent.followUpInMins),

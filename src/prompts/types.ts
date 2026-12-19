@@ -56,6 +56,7 @@ export interface ProactivePromptInputs {
   state: CharacterState;
   availableOutfits: string;
   imageAllowed: boolean;
+  voiceAllowed?: boolean;
   /**
    * Phase 3.1 — host-application prompt fragment. Same contract as
    * `InteractPromptInputs.systemPromptFragment`.

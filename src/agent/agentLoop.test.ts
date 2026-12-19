@@ -16,6 +16,9 @@
  */
 
 import { AgentHarness } from "./agentHarness.js";
+import { CyberSoulClient } from "../client.js";
+import { InteractRequestType } from "../types.js";
+import * as policy from "../proactive/policy.js";
 import { EventStream } from "./eventStream.js";
 import { ToolRegistry } from "../tools/toolRegistry.js";
 import { CyberSoulInsufficientPointsError } from "../errors.js";
@@ -74,6 +77,85 @@ async function runTests() {
   let failed = 0;
 
   const tests: { name: string; run: () => void | Promise<void> }[] = [
+    {
+      name: "proactive gates use the user's timezone, rolling fire count and clamped promises",
+      run: () => {
+        const quiet = { start: 23, end: 8, timeZone: "Asia/Shanghai" };
+        const now = Date.parse("2026-01-02T15:30:00Z");
+        assert.equal(policy.shiftOutOfQuietHours(now, quiet), Date.parse("2026-01-03T00:00:00Z"));
+        const daytime = now - 6 * 3_600_000;
+        const state = { enabled: true, pausedUntilUserReply: false, lastFiredAt: null, deferralCount: 0 };
+        assert.ok(!policy.canFireNow({ ...state, fires: Array(6).fill(daytime - 1) }, quiet, daytime).ok);
+        assert.equal(policy.computeNextFireAt({ ...state, deferralCount: 2 }, quiet, daytime, () => 0), daytime + 7_200_000);
+        assert.equal(policy.followUpDelayMsFromLlmMins(0.01)?.delayMs, 30_000);
+        assert.equal(policy.followUpDelayMsFromLlmMins(100)?.delayMs, 3_600_000);
+      },
+    },
+    {
+      name: "tool-mode prompt pairs agree and a flat voice-only reply synthesizes exactly once",
+      run: async () => {
+        const prompts: string[] = [];
+        const voices: unknown[] = [];
+        const client = new CyberSoulClient({
+          backendUrl: "https://backend.test",
+          characterKey: "test",
+          llmConfig: { provider: "test-voice-recovery", model: "test", apiKey: "test" },
+          agentLoop: { maxIterations: 5 },
+          fetchImpl: async (input, init) => {
+            const url = String(input);
+            if (url.includes("/llm-models/template")) return Response.json({
+              apiUrl: "https://provider.test/chat",
+              headersTemplate: {},
+              basePayload: { messages: [] },
+              responsePath: "choices.0.message.content",
+              toolsPayloadTemplate: { tools: "{{tools}}" },
+              toolCallsResponsePath: "choices.0.message.tool_calls",
+              toolCallArgsResponsePath: "function.arguments",
+            });
+            if (url.endsWith("/state")) return Response.json({
+              data: { name: "Test", dynamic_context: { temperature: 60 }, current_time: new Date().toISOString() },
+            });
+            if (url.endsWith("/chat")) {
+              const { messages } = JSON.parse(String(init?.body));
+              prompts.push(messages.map((m: { content: string }) => m.content).join("\n"));
+              const content = prompts.length !== 2
+                ? '{"textResponse":"","voiceArgs":{"textForVoice":"Hello","dynamicArgs":{"emotion":"happy"}},"endTurn":true}'
+                : '{"skip_proactive":{"reason":"quiet"}}';
+              return Response.json({ choices: [{ message: { content } }] });
+            }
+            if (url.endsWith("/voice/generate")) {
+              voices.push(JSON.parse(String(init?.body)));
+              return Response.json({ audio_url: "https://media.test/hello.mp3", id: "voice" });
+            }
+            return Response.json({ data: [] });
+          },
+        });
+        const result = await client.interact({
+          userMessage: "Send a voice message",
+          requestTypes: [InteractRequestType.AUTO, InteractRequestType.VOICE, InteractRequestType.IMAGE],
+        });
+        assert.equal(result.status, "success");
+        assert.equal(result.textResponse, "Hello");
+        assert.equal(result.audioUrl, "https://media.test/hello.mp3");
+        assert.equal(JSON.stringify(voices), '[{"text":"Hello","dynamicArgs":{"emotion":"happy"}}]');
+        assert.equal((await client.proactiveInteract({})).status, "skipped");
+        assert.equal(prompts.length, 2);
+        for (const prompt of prompts) {
+          assert.ok(!/textResponse|imageParams|voiceArgs|triggerEvent|giftOutfit|JSON schema|Return only valid JSON/i.test(prompt));
+        }
+        assert.ok(prompts[0].includes("generate_voice") && prompts[0].includes("PRIVACY GATE"));
+        assert.ok(prompts[1].includes("skip_proactive"));
+        const voice = { requestTypes: [InteractRequestType.VOICE] };
+        await client.proactiveInteract(voice);
+        await client.proactiveInteract({ ...voice, allowVoice: true, authorizeMedia: async () => false });
+        assert.equal(voices.length, 1, "no proactive generation without permission");
+        const proactive = await client.proactiveInteract({
+          ...voice, allowVoice: true, authorizeMedia: async kind => kind === "voice",
+        });
+        assert.equal(proactive.audioMediaId, "voice");
+        assert.equal(voices.length, 2);
+      },
+    },
     {
       name: "3.3 loop — single iteration when model returns no tool calls (natural completion)",
       run: async () => {

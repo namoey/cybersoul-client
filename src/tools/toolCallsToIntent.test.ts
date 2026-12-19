@@ -79,6 +79,7 @@ function runTests() {
           }),
         ]);
         assert.deepEqual(intent.voiceArgs, { emotion: "happy" });
+        assert.equal(intent.textResponse, "hi");
       },
     },
     {

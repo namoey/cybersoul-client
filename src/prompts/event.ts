@@ -11,12 +11,22 @@
 // ── Event policy guidance ─────────────────────────────────────────
 // Used in the tool description AND the classic prompt's trigger policy.
 
-export function getOutfitSelectionPrompt(): string {
-  return `When generating a triggerEvent, you MUST provide a suitable 'triggerEvent.outfitId' if the VERY LAST USER MESSAGE explicitly asks for an outfit change, OR if the new activity implies a context/location shift that conflicts with the current outfit (e.g., currently in SLEEPWEAR at home but going outside). Otherwise, keep it null. When changing outfits, match it to the event's activity, environment, and relationship stage (e.g., CASUAL, COSTUME, INTIMATE, SLEEPWEAR, etc.).`;
+export function getOutfitSelectionPrompt(classic = true): string {
+  const instruction = classic
+    ? "When generating a triggerEvent, you MUST provide a suitable 'triggerEvent.outfitId'"
+    : "When calling trigger_event, you MUST provide a suitable 'outfitId'";
+  return `${instruction} if the VERY LAST USER MESSAGE explicitly asks for an outfit change, OR if the new activity implies a context/location shift that conflicts with the current outfit (e.g., currently in SLEEPWEAR at home but going outside). Otherwise, keep it null. When changing outfits, match it to the event's activity, environment, and relationship stage (e.g., CASUAL, COSTUME, INTIMATE, SLEEPWEAR, etc.).`;
 }
 
-export const EVENT_POLICY_PROMPT = `- Include 'triggerEvent' only if the VERY LAST USER MESSAGE proposes a new activity/hangout AND you accept the invitation, explicitly requests an outfit change AND you agree, or proposes romantic actions AND you agree; ignore older history. DO NOT include it if you decline or reject the proposal.
-    REPETITION GATE (hard): Prior assistant turns that already auto-triggered an event are tagged with a [Triggered Event: ...] marker in '[CHAT HISTORY]'. If such a marker already exists for the SAME activity the VERY LAST USER MESSAGE is referring to (e.g. it is just acknowledging, hurrying, confirming, or continuing an already-accepted outing), set 'triggerEvent' to null. Only emit a NEW 'triggerEvent' when the user proposes a genuinely DIFFERENT activity that has not already been triggered. Do NOT re-trigger the same event just because the conversation continues. ${getOutfitSelectionPrompt()}`;
+function eventPolicy(classic: boolean): string {
+  const include = classic ? "Include 'triggerEvent'" : "Call trigger_event";
+  const omit = classic ? "set 'triggerEvent' to null" : "do not call trigger_event";
+  return `- ${include} only if the VERY LAST USER MESSAGE proposes a new activity/hangout AND you accept the invitation, explicitly requests an outfit change AND you agree, or proposes romantic actions AND you agree; ignore older history. DO NOT include it if you decline or reject the proposal.
+    REPETITION GATE (hard): Prior assistant turns that already auto-triggered an event are tagged with a [Triggered Event: ...] marker in '[CHAT HISTORY]'. If such a marker already exists for the SAME activity the VERY LAST USER MESSAGE is referring to (e.g. it is just acknowledging, hurrying, confirming, or continuing an already-accepted outing), ${omit}. Only ${classic ? "emit a NEW 'triggerEvent'" : "call trigger_event"} when the user proposes a genuinely DIFFERENT activity that has not already been triggered. Do NOT re-trigger the same event just because the conversation continues. ${getOutfitSelectionPrompt(classic)}`;
+}
+
+export const EVENT_POLICY_PROMPT = eventPolicy(true);
+export const EVENT_TOOL_POLICY = eventPolicy(false);
 
 // ── Field definitions ─────────────────────────────────────────────
 
@@ -61,7 +71,7 @@ export const EVENT_FIELDS: Record<string, EventFieldDef> = {
 
 export const EVENT_REQUIRED_FIELDS = ["eventDescription"];
 
-export const EVENT_TOOL_DESCRIPTION = `Auto-trigger an on-demand event the character accepted during this turn. ${EVENT_POLICY_PROMPT}`;
+export const EVENT_TOOL_DESCRIPTION = `Auto-trigger an on-demand event the character accepted during this turn. ${EVENT_TOOL_POLICY}`;
 
 // ── Schema builders ───────────────────────────────────────────────
 

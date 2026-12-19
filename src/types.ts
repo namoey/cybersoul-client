@@ -215,6 +215,10 @@ export interface OutfitGiftedPayload {
 }
 
 export interface ProactiveParams {
+  /** Voice is opt-in even for existing callers that pass reactive requestTypes. */
+  allowVoice?: boolean;
+  /** Authorize a paid primitive after the model decides, before generation. */
+  authorizeMedia?: (kind: "image" | "voice") => Promise<boolean>;
   /**
    * Optional host-application prompt fragment. Same contract as
    * InteractParams.systemPromptFragment — see there for placement and

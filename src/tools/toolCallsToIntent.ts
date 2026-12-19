@@ -107,8 +107,10 @@ export function toolCallsToIntent(toolCalls: LLMToolCall[]): DispatcherIntent {
         break;
       }
       case "generate_voice": {
-        // The tool input carries `dynamicArgs`; the harness derives
-        // `textForVoice` from the resolved textResponse downstream.
+        // Without speak, use the voice script rather than echoing the user.
+        if (!intent.textResponse?.trim() && typeof args.textForVoice === "string") {
+          intent.textResponse = args.textForVoice.trim();
+        }
         if (args.dynamicArgs && typeof args.dynamicArgs === "object") {
           intent.voiceArgs = args.dynamicArgs as Record<string, unknown>;
         } else {

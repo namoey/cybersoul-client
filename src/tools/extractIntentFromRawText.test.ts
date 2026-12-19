@@ -270,6 +270,32 @@ function runTests() {
       },
     },
     {
+      name: "flat dialogue survives tool-like signal keys and retains image intent",
+      run: () => {
+        const intent = extractIntentFromRawText(JSON.stringify({
+          textResponse: "Here's my drawing",
+          endTurn: false, likePreviousPicture: true, followUpInMins: 5,
+          likePicture: false,
+          imageParams: { mode: "full-prompt", full_prompt: "a sketch" },
+        }));
+        assert.equal(intent?.textResponse, "Here's my drawing");
+        assert.ok(!intent?.isEndTurn && intent?.likePreviousPicture);
+        assert.equal(intent?.followUpInMins, 5);
+        assert.equal(intent?.imageParams?.full_prompt, "a sketch");
+      },
+    },
+    {
+      name: "a skip signal never synthesizes a flat voice or image",
+      run: () => {
+        const intent = extractIntentFromRawText(
+          '{"skip_turn":{},"voiceArgs":{"textForVoice":"ignore"},"imageParams":{"mode":"structured"}}',
+        );
+        assert.ok(intent?.shouldSkipInteract);
+        assert.equal(intent?.voiceArgs, undefined);
+        assert.equal(intent?.imageParams, undefined);
+      },
+    },
+    {
       name: "JSON object with no dialogue/media content is a generic no-output signal (skip)",
       run: () => {
         // GENERIC rule: any valid JSON object the model emitted as text

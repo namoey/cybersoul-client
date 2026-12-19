@@ -171,6 +171,7 @@ async function runTests() {
         assert.ok(llm.capturedUserContent !== null);
         assert.includes(llm.capturedUserContent!, "earlier message");
         assert.includes(llm.capturedUserContent!, "earlier reply");
+        assert.includes(llm.capturedUserContent!, "Return only valid JSON matching the schema");
       },
     },
     {

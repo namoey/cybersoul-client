@@ -11,6 +11,7 @@ import { buildImageJsonSchemaString } from "./image.js";
 import {
   buildEventJsonSchemaString,
   EVENT_POLICY_PROMPT as SHARED_EVENT_POLICY,
+  EVENT_TOOL_POLICY,
   getOutfitSelectionPrompt as sharedGetOutfitSelectionPrompt,
 } from "./event.js";
 import {
@@ -184,11 +185,14 @@ export function getOutfitSelectionPrompt(): string {
 export function getTriggerEventPolicyPrompt(): string {
   return SHARED_EVENT_POLICY;
 }
-export function getOutfitAcquisitionPolicyPrompt(): string {
-  return `- Outfit acquisition (giftOutfit): set 'giftOutfit' to { "descriptionText": "short outfit description" } when a genuinely NEW outfit (one that is NOT already in the Available Wardrobe) is obtained THIS turn, triggered by EITHER:
+export function getOutfitAcquisitionPolicyPrompt(classic = true): string {
+  const acquire = classic
+    ? `Outfit acquisition (giftOutfit): set 'giftOutfit' to { "descriptionText": "short outfit description" }`
+    : "Call gift_outfit with descriptionText";
+  return `- ${acquire} when a genuinely NEW outfit (one that is NOT already in the Available Wardrobe) is obtained THIS turn, triggered by EITHER:
     (a) USER-GIFTED: the VERY LAST USER MESSAGE expresses gift/buy/add-clothes intent for you (e.g. "I bought you a dress", "here, wear this new outfit").
     (b) CHARACTER-ACQUIRED: the conversation or active event naturally leads YOU to acquire a new outfit you don't already own (e.g. you went shopping, received/made clothes, or the scene requires changing into a brand-new outfit that is absent from your Available Wardrobe).
-  Keep 'descriptionText' to a concise English-or-matching-language description of the single new outfit. Otherwise set 'giftOutfit' to null. Do NOT fire it for outfits already present in the Available Wardrobe, and do NOT fire it just because you changed into an existing outfit.`;
+  Keep 'descriptionText' to a concise English-or-matching-language description of the single new outfit. Otherwise ${classic ? "set 'giftOutfit' to null" : "do not call gift_outfit"}. Do NOT fire it for outfits already present in the Available Wardrobe, and do NOT fire it just because you changed into an existing outfit.`;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -523,53 +527,51 @@ export function buildInteractModalitiesInstruction(
   types: InteractRequestType[],
   isAuto: boolean,
   requestedOthers: InteractRequestType[],
+  classic = true,
 ): string {
-  let modalitiesInstruction = "";
-  if (isAuto) {
-    modalitiesInstruction = `Analyze the user's message and optionally decide to use allowed modalities: ${requestedOthers.join(", ") || "none"}.
-  - 'textResponse' is ALWAYS REQUIRED.
-  - The modalities you are ALLOWED to dynamically include: ${requestedOthers.length > 0 ? requestedOthers.join(", ") : "None (Only text is allowed)"}. Do not include other modalities.`;
-    if (requestedOthers.includes(InteractRequestType.IMAGE)) {
-      modalitiesInstruction += `\n  - IMAGE POLICY: The DEFAULT is to set 'imageParams' to null. Sending a picture is the EXCEPTION, not the norm. Real people do not send a photo every time they reply.
-    Only set 'imageParams' to a non-null object when AT LEAST ONE of these triggers fires for the VERY LAST USER MESSAGE:
+  const speak = classic ? "'textResponse' is ALWAYS REQUIRED." : "Call speak for every reply.";
+  const noImage = classic ? "set 'imageParams' to null" : "do not call generate_image";
+  const noVoice = classic ? "ALWAYS set 'voiceArgs' to null." : "Do not call generate_voice.";
+  const instructions = [
+    isAuto
+      ? `Analyze the user's message and optionally decide to use allowed modalities: ${requestedOthers.join(", ") || "none"}.
+  - ${speak}
+  - The modalities you are ALLOWED to dynamically include: ${requestedOthers.join(", ") || "None (Only text is allowed)"}. Do not include other modalities.`
+      : `You MUST return the requested modalities: ${requestedOthers.join(", ") || "only text"}.
+  - ${speak}`,
+  ];
+  if (!requestedOthers.includes(InteractRequestType.IMAGE)) {
+    instructions.push(`- ${classic ? "ALWAYS set 'imageParams' to null" : "Never call generate_image"}. If the user explicitly asks for a picture, FIRMLY decline naturally in ${classic ? "your 'textResponse'" : "your speak reply"} (e.g., say you absolutely cannot right now). NEVER pretend to send one, and NEVER give in no matter how many times they ask.`);
+  } else if (isAuto) {
+    instructions.push(`- IMAGE POLICY: ${classic ? "The DEFAULT is to set 'imageParams' to null" : "By default, do not call generate_image"}. Sending a picture is the EXCEPTION, not the norm. Real people do not send a photo every time they reply.
+    Only ${classic ? "set 'imageParams' to a non-null object" : "call generate_image"} when AT LEAST ONE of these triggers fires for the VERY LAST USER MESSAGE:
       (a) The user EXPLICITLY asks for a photo / selfie / picture this turn.
       (b) A genuine NEW visual moment just happened this turn — i.e. a clearly new scene, new location, new outfit, or a distinctly new physical pose/expression that was NOT already shown in any previous turn's image.
       (c) An active event JUST started or just hit a visually distinct new beat.
-    REPETITION GATE (hard): Prior assistant turns that already carried a picture are tagged with a [Sent Image] marker in '[CHAT HISTORY]'. If at least one prior assistant turn has a [Sent Image] marker AND the current scene/outfit/pose matches the 'Last Known Scene' line (i.e. nothing visually new has happened since), set 'imageParams' to null. Do NOT send near-duplicate pictures just because mood is high — high Temperature is NOT a trigger by itself.
-    PRIVACY GATE: Even when a trigger fires, if the user feels like a stranger (low Familiarity) OR your Mood/Temperature is cool/distant (< 50), set 'imageParams' to null and naturally decline. Temperature and Familiarity only GATE permission when a trigger has already fired; they never justify an image on their own.
-    When you do include 'imageParams', describe the character's current look in the image fields.`;
-    } else {
-      modalitiesInstruction += `\n  - ALWAYS set 'imageParams' to null. If the user explicitly asks for a picture, FIRMLY decline naturally in your 'textResponse' (e.g., say you absolutely cannot right now). NEVER pretend to send one, and NEVER give in no matter how many times they ask.`;
-    }
-    if (requestedOthers.includes(InteractRequestType.VOICE)) {
-      modalitiesInstruction += `\n  - 'voiceArgs' should be used sparingly to act like a real human. Include it ONLY IF AT LEAST ONE of the following is true:
+    REPETITION GATE (hard): Prior assistant turns that already carried a picture are tagged with a [Sent Image] marker in '[CHAT HISTORY]'. If at least one prior assistant turn has a [Sent Image] marker AND the current scene/outfit/pose matches the 'Last Known Scene' line (i.e. nothing visually new has happened since), ${noImage}. Do NOT send near-duplicate pictures just because mood is high — high Temperature is NOT a trigger by itself.
+    PRIVACY GATE: Even when a trigger fires, if the user feels like a stranger (low Familiarity) OR your Mood/Temperature is cool/distant (< 50), ${noImage} and naturally decline. Temperature and Familiarity only GATE permission when a trigger has already fired; they never justify an image on their own.
+    When you do ${classic ? "include 'imageParams'" : "call generate_image"}, describe the character's current look in the image fields.`);
+  } else {
+    instructions.push(classic
+      ? "- 'imageParams' is REQUIRED. Include it and describe the character's current look in image fields."
+      : "- Call generate_image and describe the character's current look in the image fields.");
+  }
+  if (!requestedOthers.includes(InteractRequestType.VOICE)) {
+    instructions.push(`- ${noVoice}`);
+  } else if (isAuto) {
+    instructions.push(`- ${classic ? "'voiceArgs' should be used sparingly to act like a real human. Include it" : "Call generate_voice sparingly and"} ONLY IF AT LEAST ONE of the following is true:
     1. The response is a long text that would be tedious to type out in real life.
     2. The user explicitly requests a voice message.
     3. Your current scheduled event or action makes texting inconvenient (e.g., driving, cooking, showering).
     4. You are experiencing complicated moods or emotions that are difficult to convey accurately via pure text.
-    Otherwise, ALWAYS set 'voiceArgs' to null.`;
-    } else {
-      modalitiesInstruction += `\n  - ALWAYS set 'voiceArgs' to null.`;
-    }
+    Otherwise, ${classic ? noVoice : "do not call generate_voice."}`);
   } else {
-    modalitiesInstruction = `You MUST return the requested modalities: ${requestedOthers.join(", ") || "only text"}.
-  - 'textResponse' is ALWAYS REQUIRED.`;
-    if (requestedOthers.includes(InteractRequestType.IMAGE)) {
-      modalitiesInstruction += `\n  - 'imageParams' is REQUIRED. Include it and describe the character's current look in image fields.`;
-    } else {
-      modalitiesInstruction += `\n  - ALWAYS set 'imageParams' to null. If the user explicitly asks for a picture, FIRMLY decline naturally in your 'textResponse' (e.g., say you absolutely cannot right now). NEVER pretend to send one, and NEVER give in no matter how many times they ask.`;
-    }
-    if (requestedOthers.includes(InteractRequestType.VOICE)) {
-      modalitiesInstruction += `\n  - 'voiceArgs' is REQUIRED. Include it.`;
-    } else {
-      modalitiesInstruction += `\n  - ALWAYS set 'voiceArgs' to null.`;
-    }
+    instructions.push(classic ? "- 'voiceArgs' is REQUIRED. Include it." : "- Call generate_voice with the spoken reply.");
   }
 
-  modalitiesInstruction += `\n  ${getTriggerEventPolicyPrompt()}
-        ${getOutfitAcquisitionPolicyPrompt()}`;
-
-  return modalitiesInstruction;
+  instructions.push(classic ? getTriggerEventPolicyPrompt() : EVENT_TOOL_POLICY);
+  instructions.push(`      ${getOutfitAcquisitionPolicyPrompt(classic)}`);
+  return instructions.join("\n  ");
 }
 
 /**
@@ -589,6 +591,7 @@ export function buildInteractSystemPrompt(
     types,
     inputs.isAuto,
     requestedOthers,
+    embedJsonSchemaHint,
   );
 
   const skipSection = allowSkip
@@ -638,7 +641,7 @@ Note: Always include "isEndTurn". If "imageParams", "voiceArgs", "triggerEvent",
   // - Agent: "respond using the available tools." (references native tools)
   const introLine = embedJsonSchemaHint
     ? `The user has sent a message. You must evaluate the context and the user's message, and return a JSON object (no markdown formatting) that dictates the character's multi-modal response.`
-    : `The user has sent a message. Respond using the available tools — ALL tools you need for this turn must be called NOW in a single response. Do NOT defer ("let me send you X in a second") — there is no second turn. If the user asked for a photo or voice, call "generate_image" and/or "generate_voice" in THIS response alongside "speak". Use "speak" for your reply text + action text. Use "update_state" to adjust the relationship temperature or scene. Use the "skip_turn" tool — exactly that literal name, never abbreviated to "skip" or anything else — only when you choose not to reply. Do NOT output JSON or plain text as your message content — always use the tools.`;
+    : `The user has sent a message. Respond using the available tools. Use "speak" for your reply text + action text. Use "update_state" to adjust the relationship temperature or scene. Follow the modality rules below: call permitted media tools in THIS response alongside "speak", never promise a later send. ${allowSkip ? "Only skip when allowed below." : "Do not skip this turn."} Do NOT output JSON or plain text as your message content — always use the tools.`;
 
   return `${buildStateContextPrompt(state, {
     systemPromptFragment: inputs.systemPromptFragment,
@@ -670,7 +673,7 @@ TURN CLOSURE: Indicate whether the interaction naturally concludes (confirmation
 
 FOLLOW-UP SCHEDULING ('followUpInMins'): Set it when this reply creates an expectation that you will message the user again on your own, soon. Two cases: (a) you defer something or step away mid-activity while the user is engaged — e.g. "I'm cooking, give me a few minutes", "hold on, let me check something", "almost done, I'll show you when I'm back"; (b) the user EXPLICITLY asks you to message them later — e.g. "text me in 5 minutes", "ping me when you're done", "5分钟后给我发消息" — in which case use the delay they asked for. Estimate realistically how many minutes until that message (decimals allowed, e.g. 0.5 ≈ 30 seconds; the app schedules your message at that time).${embedJsonSchemaHint ? " Emit it as the top-level \"followUpInMins\" JSON field." : " Pass it as the \"followUpInMins\" argument of the update_state tool."} Leave it unset/null when the deferral is for a later day or a scheduled appointment (those are not near-term follow-ups), or when no comeback is implied.
 
-PICTURE LIKES: If the user explicitly praises, loves, or stars the VERY LAST picture you sent (not general appearance, but the recent photo itself), indicate that.
+PICTURE LIKES: If the user explicitly praises, loves, or stars a picture you sent (not general appearance), target the explicitly quoted photo or otherwise your VERY LAST picture. ${embedJsonSchemaHint ? "Set likePreviousPicture to true." : "Call like_picture alongside speak."}
 
 Voice direction: ${getVoiceDirectorInstruction(state)}
 
@@ -682,6 +685,7 @@ ${schemaHint}`;
  * the "VERY LAST USER MESSAGE" framing.
  */
 export function buildInteractUserMessage(params: {
+  embedJsonSchemaHint?: boolean;
   userMessage: string;
   localContext?: string;
   transcript: string;
@@ -695,7 +699,9 @@ export function buildInteractUserMessage(params: {
     harnessContext +
     transcript +
     `[VERY LAST USER MESSAGE]\n${userName}: ${userMessage}\n\n` +
-    "\n\nReturn only valid JSON matching the schema. Escape newlines inside JSON strings with \\n. NEVER place an unescaped double quote (\") inside a string value — when quoting the user's words inside a value, use 「」 or fullwidth “ ” instead. Keep imageParams values in ENGLISH and use the provided enums."
+    (params.embedJsonSchemaHint === false
+      ? "Respond only through the provided tools. Use English and the provided enums for generate_image arguments."
+      : "\n\nReturn only valid JSON matching the schema. Escape newlines inside JSON strings with \\n. NEVER place an unescaped double quote (\") inside a string value — when quoting the user's words inside a value, use 「」 or fullwidth “ ” instead. Keep imageParams values in ENGLISH and use the provided enums.")
   );
 }
 
@@ -715,7 +721,7 @@ export function buildInteractUserMessage(params: {
 export function buildProactiveSystemPrompt(
   inputs: ProactivePromptInputs,
 ): string {
-  const { state, availableOutfits, imageAllowed } = inputs;
+  const { state, availableOutfits, imageAllowed, voiceAllowed } = inputs;
   // Default true = classic JSON-dispatcher path embeds the schema.
   const embedJsonSchemaHint = inputs.embedJsonSchemaHint !== false;
   const baseContext = buildStateContextPrompt(state, {
@@ -739,7 +745,7 @@ Set "followUpInMins" to a realistic number of minutes when this reply leaves som
   "giftOutfit": { "descriptionText": "Concise description of the newly acquired outfit to add into wardrobe." },
   ${getImageSchemaParams(imageAllowed)},
   "followUpInMins": null,
-  "voiceArgs": null
+  ${getVoiceSchemaFromState(state, !!voiceAllowed)}
 }`
     : `Decide whether to reach out using the available tools. If you decide to reach out, use the "speak" tool for your message + action text. If you decide NOT to reach out, use the "skip_proactive" tool — exactly that literal name, never abbreviated to "skip" or anything else. Do NOT output JSON or plain text as your message content — always use the tools. If this reply leaves something pending that you will naturally message about soon ("almost done, two more minutes", or a check-in time the user asked for), pass the estimated minutes as the "followUpInMins" argument of update_state.`;
 
@@ -770,14 +776,19 @@ Available Wardrobe Outfits:
 ${availableOutfits}
 
 Modalities:
-  - 'textResponse' is required when you proceed.
+  - ${embedJsonSchemaHint ? "'textResponse' is required" : "Call speak"} when you proceed.
   - ${
-    imageAllowed
+    !embedJsonSchemaHint
+      ? (imageAllowed ? "Call generate_image only if sending a photo right now would feel natural for this character in this relationship." : "Do not call generate_image.")
+      : imageAllowed
       ? "'imageParams' may be included only if sending a photo right now would feel natural for this character in this relationship — otherwise set null. Do not attach a photo just because you can."
       : "ALWAYS set 'imageParams' to null."
   }
-  - ALWAYS set 'voiceArgs' to null.
-  ${getOutfitAcquisitionPolicyPrompt()}
+  - ${voiceAllowed
+    ? (embedJsonSchemaHint ? "Use voiceArgs only if a voice message is natural; otherwise set null." : "Optionally call generate_voice alongside speak if a voice message feels natural.")
+    : (embedJsonSchemaHint ? "ALWAYS set 'voiceArgs' to null." : "Do not call generate_voice.")}
+  ${voiceAllowed ? "Choose at most one medium. Text alone is normally best." : ""}
+  ${getOutfitAcquisitionPolicyPrompt(embedJsonSchemaHint)}
 
 ${schemaHint}`;
 }
@@ -794,6 +805,7 @@ ${schemaHint}`;
  * this marker regardless of gap size.
  */
 export function buildProactiveUserMessage(params: {
+  embedJsonSchemaHint?: boolean;
   localContext?: string;
   transcript: string;
 }): string {
@@ -802,7 +814,8 @@ export function buildProactiveUserMessage(params: {
     ? `[ADDITIONAL SCENE CONTEXT]\n${localContext}\n\n`
     : "";
   const transcriptBlock = transcript || "[no chat history yet]\n\n";
-  return `${harnessContext}${transcriptBlock}[SILENCE — nothing new has arrived. The user has not sent any message since the last line above, and you have been going about your own life. Treat the above as background context only — there is NO message to reply to. If you decide to reach out, your "textResponse" IS the unprompted first message you send on your own initiative.]\n[DECIDE NOW]\nWould you, as this character, actually initiate contact right now? Answer in the JSON schema above.`;
+  const classic = params.embedJsonSchemaHint !== false;
+  return `${harnessContext}${transcriptBlock}[SILENCE — nothing new has arrived. The user has not sent any message since the last line above, and you have been going about your own life. Treat the above as background context only — there is NO message to reply to. If you decide to reach out, ${classic ? 'your "textResponse"' : "your speak message"} IS the unprompted first message you send on your own initiative.]\n[DECIDE NOW]\nWould you, as this character, actually initiate contact right now? ${classic ? "Answer in the JSON schema above." : "Use speak or skip_proactive."}`;
 }
 
 /* -------------------------------------------------------------------------- */

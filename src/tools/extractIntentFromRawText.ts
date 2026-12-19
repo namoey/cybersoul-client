@@ -36,9 +36,8 @@
  *    This means the field mapping (speak.text → textResponse, update_state
  *    → stateUpdate, etc.) has exactly ONE implementation, and the model's
  *    abbreviated / mistyped tool names don't leak as raw JSON.
- * 4. Otherwise, if the parsed object looks like the FLAT classic
- *    schema (has `textResponse` or `actionText` at top level), return
- *    it as a partial intent directly.
+ * 4. Recover flat classic dialogue and media too. Some classic keys
+ *    (e.g. endTurn) also resolve to tool names after normalization.
  * 5. Otherwise return `null` — caller decides what to do (typically:
  *    fall back to raw content as textResponse, subject to the
  *    reasoning-guard that lives in the harness).
@@ -47,7 +46,7 @@
  */
 
 import type { DispatcherIntent, LLMToolCall } from "../types.js";
-import { robustJsonParse } from "../utils/json.utils.js";
+import { isRecord, robustJsonParse } from "../utils/json.utils.js";
 import { toolCallsToIntent } from "./toolCallsToIntent.js";
 
 /**
@@ -161,7 +160,7 @@ export function extractIntentFromRawText(
     return null;
   }
 
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+  if (!isRecord(parsed)) {
     return null;
   }
 
@@ -177,40 +176,50 @@ export function extractIntentFromRawText(
   // skip_turn + skip_proactive); each becomes its own synthetic call.
   const resolvedCalls: Array<{ name: string; value: unknown }> = [];
   for (const [rawKey, value] of Object.entries(parsed)) {
-    if (value == null) continue;
+    if (value == null || value === false) continue;
     for (const name of resolveToolKey(rawKey)) {
       resolvedCalls.push({ name, value });
     }
   }
-  if (resolvedCalls.length > 0) {
-    const syntheticCalls: LLMToolCall[] = resolvedCalls.map(
-      ({ name, value }, i) => ({
-        id: `raw-${name}-${i}`,
-        name,
-        // toolCallsToIntent expects a JSON string; the value may itself be
-        // an object (speak) or a bare value (end_turn historically was {}).
-        arguments:
-          typeof value === "object" && !Array.isArray(value)
-            ? JSON.stringify(value)
-            : JSON.stringify({ __value: value }),
-      }),
-    );
-    return toolCallsToIntent(syntheticCalls);
-  }
+  const syntheticCalls: LLMToolCall[] = resolvedCalls.map(
+    ({ name, value }, i) => ({
+      id: `raw-${name}-${i}`,
+      name,
+      arguments: JSON.stringify(isRecord(value) ? value : { __value: value }),
+    }),
+  );
+  const intent = toolCallsToIntent(syntheticCalls);
+  if (parsed.shouldSkipInteract === true) intent.shouldSkipInteract = true;
+  if (parsed.shouldSkipProactive === true) intent.shouldSkipProactive = true;
+  if (intent.shouldSkipInteract || intent.shouldSkipProactive) return intent;
 
-  // Flat classic schema: top-level textResponse / actionText / stateUpdate.
-  // Return as a partial intent — caller merges with whatever it already has.
-  if (
-    typeof parsed.textResponse === "string" ||
-    typeof parsed.actionText === "string" ||
-    typeof parsed.stateUpdate === "object"
-  ) {
-    const intent: DispatcherIntent = { textResponse: "" };
-    if (typeof parsed.textResponse === "string") intent.textResponse = parsed.textResponse;
-    if (typeof parsed.actionText === "string") intent.actionText = parsed.actionText;
-    if (parsed.stateUpdate && typeof parsed.stateUpdate === "object") {
-      intent.stateUpdate = parsed.stateUpdate as DispatcherIntent["stateUpdate"];
+  // A signal like endTurn or triggerEvent must not swallow a flat reply.
+  if (!intent.textResponse && typeof parsed.textResponse === "string") {
+    intent.textResponse = parsed.textResponse;
+  }
+  if (typeof parsed.actionText === "string") intent.actionText ??= parsed.actionText;
+  if (isRecord(parsed.stateUpdate)) intent.stateUpdate ??= parsed.stateUpdate;
+  if (typeof parsed.isEndTurn === "boolean") intent.isEndTurn ??= parsed.isEndTurn;
+  if (parsed.likePreviousPicture === true) intent.likePreviousPicture = true;
+  if (typeof parsed.followUpInMins === "number") intent.followUpInMins ??= parsed.followUpInMins;
+  if (isRecord(parsed.imageParams) && Object.keys(parsed.imageParams).length > 0) {
+    intent.imageParams ??= parsed.imageParams;
+  }
+  if (isRecord(parsed.voiceArgs)) {
+    const { textForVoice } = parsed.voiceArgs;
+    if (!intent.textResponse?.trim() && typeof textForVoice === "string") {
+      intent.textResponse = textForVoice.trim();
     }
+    // Never synthesize the user's own input when the model supplied no dialogue.
+    if (intent.textResponse?.trim()) {
+      intent.voiceArgs ??= parsed.voiceArgs;
+    }
+  }
+  if (
+    syntheticCalls.length || typeof parsed.textResponse === "string" ||
+    typeof parsed.actionText === "string" || intent.stateUpdate ||
+    intent.imageParams || intent.voiceArgs
+  ) {
     return intent;
   }
 

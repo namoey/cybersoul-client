@@ -69,6 +69,7 @@ export type {
 } from "../types.js";
 
 export { InteractRequestType } from "../types.js";
+export * as proactivePolicy from "../proactive/policy.js";
 export { supportsToolCalling } from "../types.js";
 export { supportsStreaming } from "../types.js";
 

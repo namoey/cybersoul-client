@@ -75,7 +75,7 @@ export interface LikePictureResult {
 export const likePictureTool: Tool<Record<string, never>, LikePictureResult> = {
   name: "like_picture",
   description:
-    "Marker that the user explicitly praised/loved/starred the VERY LAST picture the character sent (not general appearance). Presence == true.",
+    "The user explicitly praised/loved/starred a quoted picture or, without a quote, the VERY LAST picture the character sent (not general appearance). Call alongside speak.",
   inputSchema: { type: "object", properties: {} },
   async execute() {
     return { liked: true };

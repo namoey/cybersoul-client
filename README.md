@@ -95,6 +95,16 @@ When plugging this SDK into an existing bot framework like OpenClaw, you will ge
 
 Because `interact` acts as an all-in-one state-machine adapter, it isolates multi-modal state tracking—you simply provide the raw user string and the array of recent history, and the SDK takes care of API generation, prompt construction, and relationship temperature updates implicitly.
 
+## Proactive scheduling (1.13)
+
+`proactivePolicy` exposes pure clock, cadence, quiet-hours and follow-up helpers.
+Hosts own persistence and dispatch. Pass the user's IANA `timeZone` on a server.
+`proactiveInteract` only generates an image when `requestTypes` includes `IMAGE`.
+Voice requires both `VOICE` and `allowVoice: true`. The optional async
+`authorizeMedia(kind)` hook reserves a paid attempt before generation; returning
+false keeps the text and skips the primitive. At most one medium is selected.
+Hosts handle `likePreviousPicture` against their own previously sent image IDs.
+
 ## API Reference
 
 The SDK perfectly mirrors the underlying Cyber-Soul backend capabilities via typed TypeScript primitives:

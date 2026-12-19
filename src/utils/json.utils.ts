@@ -10,6 +10,10 @@ export function decodeLiteralEscapes(text: string): string {
   return text.replace(/\\r\\n/g, '\n').replace(/\\n/g, '\n');
 }
 
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 export function robustJsonParse<T>(
   jsonString: string, 
   contextMessage: string = 'throwing original error',

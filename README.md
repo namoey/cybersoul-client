@@ -133,6 +133,13 @@ Lookups run before the final decision. Submit `speak` and all related actions
 in the same batch, at most once per tool. The SDK validates the batch before
 publishing callbacks or executing built-in side effects, and stops after the
 final batch. Invalid output can get **one** correction within the loop budget.
+Since 1.15.1, an ordinary reactive turn with malformed optional state can keep
+one validated speech field without running any actions. Otherwise the correction
+uses a separate text-only JSON prompt with persona, conversation and recall
+context, without the failed output or tool declarations. This also applies to
+AUTO turns, not explicitly required media or proactive dispatch. Only validated
+dialogue or an authorized skip can leave this recovery path. `output recovery`
+logs contain categories and outcomes, not the original messages.
 Exhaustion throws `CyberSoulInvalidOutputError` (`kind: "invalid-output"`).
 Hosts should surface the failure, not replay the entire interaction. Streaming
 dispatch buffers provider chunks and emits only validated dialogue in one

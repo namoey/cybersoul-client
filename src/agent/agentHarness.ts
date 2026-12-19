@@ -36,7 +36,9 @@ import type {
   UpdateStateResult,
 } from "../tools/index.js";
 import { isRecord } from "../utils/json.utils.js";
-import { parseArguments, type TurnMode } from "../tools/extractIntentFromRawText.js";
+import {
+  dialogueOnly, outputCategory, parseArguments, readDialogueCorrection, type TurnMode,
+} from "../tools/extractIntentFromRawText.js";
 import { sanitizeTextForVoice } from "../utils/voice.utils.js";
 import {
   CyberSoulError,
@@ -149,18 +151,46 @@ export class AgentHarness {
     private readonly sink: EventStream,
     private readonly allowSkip = false,
     private readonly modalities?: InteractRequestType[],
+    private readonly dialogueCorrection?: (recalled: string[]) => LLMPlainMessage[],
   ) {}
 
   private get reactiveMode(): TurnMode {
     return this.allowSkip ? "optional" : "reactive";
   }
 
+  private async recoverDialogue(
+    result: LLMChatResult, recalled: string[] = [], remaining = true, tokenBudget = Infinity,
+  ) {
+    const category = outputCategory(result);
+    const intent = dialogueOnly(result);
+    if (intent) {
+      console.warn("[CyberSoulClient] output recovery", category, "kept-dialogue");
+      return { kind: "reply" as const, intent };
+    }
+    if (!remaining || !this.dialogueCorrection) {
+      console.warn("[CyberSoulClient] output recovery", category, "iteration-cap");
+      throw new CyberSoulInvalidOutputError();
+    }
+    const messages = this.dialogueCorrection(recalled);
+    if (Math.ceil(messages.reduce((n, m) => n + m.content.length, 0) / 4) > tokenBudget) {
+      console.warn("[CyberSoulClient] output recovery", category, "token-cap");
+      throw new CyberSoulInvalidOutputError();
+    }
+    const text = await this.llm.generate(messages, 800, 0.2);
+    const decision = readDialogueCorrection(text, this.allowSkip);
+    console.warn("[CyberSoulClient] output recovery", category, decision.kind);
+    if (decision.kind === "invalid") throw new CyberSoulInvalidOutputError();
+    return decision;
+  }
+
   // One regeneration, before any writes. Never include a malformed output in
   // the next prompt, and never turn a transport failure into a format retry.
   private async finalTurn(mode: TurnMode, request: (retry: boolean) => Promise<LLMChatResult>) {
     for (const retry of [false, true]) {
-      const decision = decideTurn(await request(retry), mode, this.modalities);
+      const result = await request(retry);
+      const decision = decideTurn(result, mode, this.modalities);
       if (decision.kind !== "invalid") return decision;
+      if (!retry && mode !== "proactive" && this.dialogueCorrection) return this.recoverDialogue(result);
     }
     throw new CyberSoulInvalidOutputError();
   }
@@ -369,6 +399,7 @@ export class AgentHarness {
     // echoes + tool-result messages as the loop progresses. Start
     // from the initial prompt pair.
     const conversation: Conversation = [...promptMessages];
+    const recalled: string[] = [];
     let repairing = false;
     // DeepSeek thinking mode: the most recent non-empty reasoning_content
     // seen from the model across iterations. Carried forward onto
@@ -422,6 +453,10 @@ export class AgentHarness {
       const lookups = result.toolCalls.filter(call =>
         !isTurnTool(call.name) && toolRegistry.get(call.name) && parseArguments(call));
       if (decision.kind === "invalid" && (!lookups.length || repairing)) {
+        if (this.dialogueCorrection) {
+          const recovered = await this.recoverDialogue(result, recalled, iter < maxIterations, maxTokens);
+          return { parsedIntent: recovered.intent, loopDispatchedTools, loopMedia };
+        }
         if (repairing || iter === maxIterations) throw new CyberSoulInvalidOutputError();
         repairing = true;
         totalChars += RETRY_TOOLS.length;
@@ -547,6 +582,7 @@ export class AgentHarness {
       }
       for (let i = 0; i < toolResults.length; i++) {
         const resultStr = toolResults[i];
+        if (calls[i].name === "recall_chat_history") recalled.push(resultStr);
         // Use the stable ID from the assistant message's tool_calls
         // array so the provider can correlate.
         const toolCallId = callIds[i];

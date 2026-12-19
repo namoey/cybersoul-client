@@ -19,6 +19,8 @@
 import {
   extractIntentFromRawText,
   decideTurn,
+  dialogueOnly,
+  readDialogueCorrection,
 } from "./extractIntentFromRawText.js";
 
 const assert = {
@@ -40,6 +42,22 @@ function runTests() {
   let failed = 0;
 
   const tests: { name: string; run: () => void }[] = [
+    {
+      name: "only one explicit speaker is recoverable; never raw text, partial, mixed or ambiguous turns",
+      run: () => {
+        const text = (textResponse: string) => dialogueOnly({ textResponse, toolCalls: [] });
+        assert.deepEqual(text('{"textResponse":"hello","stateUpdate":{"bad":1}}'), { textResponse: "hello" });
+        assert.equal(text("hello"), null);
+        assert.equal(text('<speak>hello</speak>'), null);
+        assert.equal(text('{"textResponse":"hello","imageParams":{"scene":"cafe"}}'), null);
+        const speak = { name: "speak", arguments: '{"text":"hello"}' };
+        assert.equal(dialogueOnly({ textResponse: "", toolCalls: [speak, speak] }), null);
+        assert.equal(dialogueOnly({ textResponse: "", toolCalls: [speak], stopReason: "length" }), null);
+        assert.equal(readDialogueCorrection('{"shouldSkipInteract":true}', false).kind, "invalid");
+        assert.equal(readDialogueCorrection('{"shouldSkipInteract":true}', true).kind, "skip");
+        assert.equal(readDialogueCorrection('{"textResponse":"<bad>hello</bad>"}', true).kind, "invalid");
+      },
+    },
     {
       name: "returns null for undefined / null / empty input",
       run: () => {

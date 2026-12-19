@@ -27,6 +27,7 @@ import { GenericLLMProvider } from "./llm.provider.js";
 import { CyberSoulApiError, CyberSoulError, CyberSoulInvalidOutputError } from "./errors.js";
 import {
   buildConsolidationPromptMessages,
+  buildDialogueCorrection,
   buildHistoryTranscript,
   buildInteractSystemPrompt,
   buildInteractUserMessage,
@@ -511,7 +512,7 @@ export class CyberSoulClient {
     isAuto: boolean,
     requestedOthers: InteractRequestType[],
     params: InteractParams,
-  ): Promise<Array<{ role: string; content: string }>> {
+  ) {
     const embedJsonSchemaHint = !this.shouldUseToolCalling() || params.embedJsonSchemaHint === true;
     const systemPrompt = buildInteractSystemPrompt({
       state,
@@ -542,10 +543,17 @@ export class CyberSoulClient {
       userName,
     });
 
-    return [
-      { role: "system", content: systemPrompt },
-      { role: "user", content: userContent },
-    ];
+    // Explicitly required media keeps the original full-contract retry.
+    const dialogueCorrection = isAuto || requestedOthers.length === 0
+      ? (recalled: string[]) => buildDialogueCorrection(state, { ...params, transcript }, recalled)
+      : undefined;
+    return {
+      promptMessages: [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: userContent },
+      ],
+      dialogueCorrection,
+    };
   }
 
   /**
@@ -696,7 +704,7 @@ export class CyberSoulClient {
       const ctx = await this.context.prepareInteract(params);
 
       // 2. Build the {system, user} prompt pair.
-      const promptMessages = await this.buildInteractPromptMessages(
+      const { promptMessages, dialogueCorrection } = await this.buildInteractPromptMessages(
         ctx.state,
         ctx.availableOutfits,
         ctx.types,
@@ -707,7 +715,7 @@ export class CyberSoulClient {
 
       // 3. Fresh per-turn event sink + harness.
       const sink = this.newSink(params);
-      const harness = new AgentHarness(this.llm, sink, params.allowSkip === true, ctx.types);
+      const harness = new AgentHarness(this.llm, sink, params.allowSkip === true, ctx.types, dialogueCorrection);
 
       const useStreaming = this.shouldUseStreaming();
       const useToolCalling = this.shouldUseToolCalling();

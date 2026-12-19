@@ -78,6 +78,72 @@ async function runTests() {
 
   const tests: { name: string; run: () => void | Promise<void> }[] = [
     {
+      name: "plain chat retries with a minimal JSON task, preserving persona and ignoring all actions",
+      run: async () => {
+        const requests: string[] = [];
+        const client = new CyberSoulClient({
+          backendUrl: "https://backend.test", characterKey: "fixture",
+          llmConfig: { provider: "test-classic-recovery", model: "test", apiKey: "fixture" },
+          fetchImpl: async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            if (path.endsWith("/template")) return Response.json({
+              apiUrl: "https://provider.test/chat", headersTemplate: {}, basePayload: {},
+              responsePath: "choices.0.message.content",
+            });
+            if (path.endsWith("/state")) return Response.json({
+              data: { name: "Test", current_time: new Date().toISOString(), compliance_boundary: { promptTemplate: "platform-rule" } },
+            });
+            if (path.endsWith("/moments") || path.endsWith("/wardrobe")) return Response.json({ data: [] });
+            requests.push(path);
+            if (path !== "/chat") throw new Error("Unexpected side effect");
+            const { messages, tools } = JSON.parse(String(init?.body));
+            assert.equal(tools, undefined);
+            if (requests.length === 2) {
+              const prompt = JSON.stringify(messages);
+              for (const value of ["platform-rule", "host-rule", "previous", "context", "在吗"]) assert.ok(prompt.includes(value));
+              assert.ok(!/invalid-raw|update_state|generate_image|Output JSON Schema/.test(prompt));
+            }
+            const content = requests.length === 1 ? "invalid-raw"
+              : '{"textResponse":"在呢","imageParams":{"scene":"cafe"},"stateUpdate":{"temperatureDelta":3},"isEndTurn":true}';
+            return Response.json({ choices: [{ message: { content } }] });
+          },
+        });
+        const reply = await client.interact({
+          userMessage: "在吗", localContext: "context", systemPromptFragment: "host-rule",
+          history: [{ role: "user", content: "previous" }],
+          requestTypes: [InteractRequestType.AUTO, InteractRequestType.IMAGE],
+        });
+        assert.equal(reply.textResponse, "在呢");
+        assert.equal(reply.stateUpdate, undefined);
+        assert.equal(reply.isEndTurn, undefined);
+        assert.equal(requests.join(), "/chat,/chat");
+      },
+    },
+    {
+      name: "text-only recovery retains recall results without running a lookup twice",
+      run: async () => {
+        const llm = new ScriptedLLM([
+          { textResponse: "", toolCalls: [{ name: "recall_chat_history", arguments: "{}" }] },
+          { textResponse: "invalid-raw", toolCalls: [] },
+        ]);
+        let lookups = 0;
+        const registry = new ToolRegistry([{
+          name: "recall_chat_history", description: "", inputSchema: {},
+          execute: async () => { lookups++; return { transcript: "Orchid Cafe" }; },
+        }]);
+        const harness = new AgentHarness(llm, new EventStream(), true, undefined, results => {
+          assert.equal(results.length, 1);
+          assert.ok(results[0].includes("Orchid Cafe"));
+          return [{ role: "user", content: "fixture" }];
+        });
+        llm.generate = async () => '{"textResponse":"Orchid!"}';
+        const result = await harness.runInteractDispatchLoop([], [], registry, buildToolCtx(), { maxIterations: 3 });
+        assert.equal(result.parsedIntent.textResponse, "Orchid!");
+        assert.equal(lookups, 1);
+        assert.equal(llm.callCount, 2);
+      },
+    },
+    {
       name: "validate the whole batch before callbacks or effects; conclude on the corrected speak",
       run: async () => {
         const effects: string[] = [];

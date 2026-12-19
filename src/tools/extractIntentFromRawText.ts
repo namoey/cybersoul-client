@@ -96,13 +96,17 @@ function fold(calls: LLMToolCall[]): DispatcherIntent | null {
   return toolCallsToIntent(calls);
 }
 
-/** Classic JSON and the nested tool envelope are the only accepted text transports. */
-export function extractIntentFromRawText(raw?: string | null): DispatcherIntent | null {
+function envelope(raw?: string | null): Record<string, unknown> | null {
   if (typeof raw !== "string") return null;
   const text = raw.trim();
   const json = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(text)?.[1] ?? text;
   if (!json.startsWith("{") || !json.endsWith("}")) return null;
-  const parsed = object(json);
+  return object(json);
+}
+
+/** Classic JSON and the nested tool envelope are the only accepted text transports. */
+export function extractIntentFromRawText(raw?: string | null): DispatcherIntent | null {
+  const parsed = envelope(raw);
   if (!parsed) return null;
   const calls: LLMToolCall[] = [];
   function add(name: string, args: unknown) {
@@ -156,6 +160,56 @@ export type TurnDecision =
   | { kind: "reply"; intent: DispatcherIntent }
   | { kind: "skip"; intent: DispatcherIntent }
   | { kind: "invalid" };
+
+/** Project a single trusted speech field, never the rejected batch or its actions. */
+export function dialogueOnly(result: LLMChatResult): DispatcherIntent | null {
+  if (result.stopReason === "length" || result.stopReason === "max_tokens") return null;
+  let text: unknown;
+  if (result.toolCalls.length) {
+    for (const call of result.toolCalls) {
+      if (call.name === "update_state" || call.name === "end_turn") continue;
+      if (call.name !== "speak" || text !== undefined) return null;
+      const args = parseArguments(call);
+      if (!args || !isDialogueText(args.text)) return null;
+      text = args.text;
+    }
+  } else {
+    const parsed = envelope(result.textResponse);
+    if (!parsed) return null;
+    for (const [key, value] of Object.entries(parsed)) {
+      if (value == null || value === false) continue;
+      if (["stateUpdate", "update_state", "userAnalysis", "actionText", "isEndTurn", "end_turn", "followUpInMins"].includes(key)) continue;
+      if (text !== undefined) return null;
+      if (key === "textResponse") text = value;
+      else if (key === "speak" && isRecord(value) && isDialogueText(value.text)) text = value.text;
+      else return null;
+    }
+  }
+  if (!isDialogueText(text)) return null;
+  return { textResponse: text.trim() };
+}
+
+/** The recovery request cannot authorize any tool, even if the model emits one. */
+export function readDialogueCorrection(raw: string, allowSkip: boolean): TurnDecision {
+  const parsed = envelope(raw);
+  if (!parsed) return { kind: "invalid" };
+  if (allowSkip && parsed.shouldSkipInteract === true && !parsed.textResponse) {
+    return { kind: "skip", intent: { shouldSkipInteract: true } };
+  }
+  if (parsed.shouldSkipInteract !== true && isDialogueText(parsed.textResponse)) {
+    return { kind: "reply", intent: { textResponse: parsed.textResponse.trim() } };
+  }
+  return { kind: "invalid" };
+}
+
+export function outputCategory(result: LLMChatResult): string {
+  if (result.stopReason === "length" || result.stopReason === "max_tokens") return "truncated";
+  if (result.toolCalls.length) {
+    return result.toolCalls.some(call => call.name === "speak") ? "invalid-batch" : "no-speak";
+  }
+  if (!result.textResponse.trim()) return "empty";
+  return envelope(result.textResponse) ? "invalid-envelope" : "unstructured";
+}
 
 export function decideTurn(result: LLMChatResult, mode: TurnMode, modalities?: readonly string[]): TurnDecision {
   if (result.stopReason === "length" || result.stopReason === "max_tokens") return { kind: "invalid" };

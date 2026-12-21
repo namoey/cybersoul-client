@@ -514,6 +514,16 @@ They call you: ${dyn.agentNickname || charName}`);
   return parts.join("\n");
 }
 
+/**
+ * When a medium is unavailable this turn, the character must not promise it in
+ * dialogue either — "I'll send you a photo later" with no photo behind it
+ * breaks immersion exactly like a leaked tool marker would.
+ */
+const NO_PHOTO_PROMISE =
+  "Photos are unavailable for this message: NEVER say you are sending, just sent, or will send a photo (not even 'I'll send it later' or '等下再发给你'). Describe what you want to share in words instead.";
+const NO_VOICE_PROMISE =
+  "Voice messages are unavailable for this message: NEVER say you are sending, just sent, or will send a voice clip.";
+
 /* -------------------------------------------------------------------------- */
 /* Interact-specific prompt assembly                                          */
 /* -------------------------------------------------------------------------- */
@@ -541,7 +551,7 @@ export function buildInteractModalitiesInstruction(
   - ${speak}`,
   ];
   if (!requestedOthers.includes(InteractRequestType.IMAGE)) {
-    instructions.push(`- ${classic ? "ALWAYS set 'imageParams' to null" : "Never call generate_image"}. If the user explicitly asks for a picture, FIRMLY decline naturally in ${classic ? "your 'textResponse'" : "your speak reply"} (e.g., say you absolutely cannot right now). NEVER pretend to send one, and NEVER give in no matter how many times they ask.`);
+    instructions.push(`- ${classic ? "ALWAYS set 'imageParams' to null" : "Never call generate_image"}. If the user explicitly asks for a picture, FIRMLY decline naturally in ${classic ? "your 'textResponse'" : "your speak reply"} (e.g., say you absolutely cannot right now). NEVER pretend to send one, and NEVER give in no matter how many times they ask. ${NO_PHOTO_PROMISE}`);
   } else if (isAuto) {
     instructions.push(`- IMAGE POLICY: ${classic ? "The DEFAULT is to set 'imageParams' to null" : "By default, do not call generate_image"}. Sending a picture is the EXCEPTION, not the norm. Real people do not send a photo every time they reply.
     Only ${classic ? "set 'imageParams' to a non-null object" : "call generate_image"} when AT LEAST ONE of these triggers fires for the VERY LAST USER MESSAGE:
@@ -557,7 +567,7 @@ export function buildInteractModalitiesInstruction(
       : "- Call generate_image and describe the character's current look in the image fields.");
   }
   if (!requestedOthers.includes(InteractRequestType.VOICE)) {
-    instructions.push(`- ${noVoice}`);
+    instructions.push(`- ${noVoice} ${NO_VOICE_PROMISE}`);
   } else if (isAuto) {
     instructions.push(`- ${classic ? "'voiceArgs' should be used sparingly to act like a real human. Include it" : "Call generate_voice sparingly and"} ONLY IF AT LEAST ONE of the following is true:
     1. The response is a long text that would be tedious to type out in real life.
@@ -810,14 +820,14 @@ Modalities:
   - ${embedJsonSchemaHint ? "'textResponse' is required" : "Call speak"} when you proceed.
   - ${
     !embedJsonSchemaHint
-      ? (imageAllowed ? "Call generate_image only if sending a photo right now would feel natural for this character in this relationship." : "Do not call generate_image.")
+      ? (imageAllowed ? "Call generate_image only if sending a photo right now would feel natural for this character in this relationship." : `Do not call generate_image. ${NO_PHOTO_PROMISE}`)
       : imageAllowed
       ? "'imageParams' may be included only if sending a photo right now would feel natural for this character in this relationship — otherwise set null. Do not attach a photo just because you can."
-      : "ALWAYS set 'imageParams' to null."
+      : `ALWAYS set 'imageParams' to null. ${NO_PHOTO_PROMISE}`
   }
   - ${voiceAllowed
     ? (embedJsonSchemaHint ? "Use voiceArgs only if a voice message is natural; otherwise set null." : "Optionally call generate_voice alongside speak if a voice message feels natural.")
-    : (embedJsonSchemaHint ? "ALWAYS set 'voiceArgs' to null." : "Do not call generate_voice.")}
+    : `${embedJsonSchemaHint ? "ALWAYS set 'voiceArgs' to null." : "Do not call generate_voice."} ${NO_VOICE_PROMISE}`}
   ${voiceAllowed ? "Choose at most one medium. Text alone is normally best." : ""}
   ${getOutfitAcquisitionPolicyPrompt(embedJsonSchemaHint)}
 

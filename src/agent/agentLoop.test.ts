@@ -175,6 +175,85 @@ async function runTests() {
       },
     },
     {
+      name: "proactive text and photo are generated in the same turn when media is authorized",
+      run: async () => {
+        let authorized = 0;
+        const requests: any[] = [];
+        const client = new CyberSoulClient({
+          backendUrl: "https://backend.test", characterKey: "fixture",
+          llmConfig: { provider: "test-proactive-media", model: "test", apiKey: "fixture" },
+          fetchImpl: async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            if (path.endsWith("/template")) return Response.json({
+              apiUrl: "https://provider.test/chat", headersTemplate: {}, basePayload: {},
+              responsePath: "choices.0.message.content", toolsPayloadTemplate: { tools: "{{tools}}" },
+              toolCallsResponsePath: "choices.0.message.tool_calls", toolCallArgsResponsePath: "function.arguments",
+            });
+            if (path.endsWith("/state")) return Response.json({
+              data: { name: "Test", current_time: new Date().toISOString(), dynamic_context: { temperature: 70 } },
+            });
+            if (path.endsWith("/wardrobe") || path.endsWith("/moments")) return Response.json({ data: [] });
+            if (path.endsWith("/dynamic-context")) return Response.json({ status: "success", dynamicContext: { temperature: 71 } });
+            if (path.endsWith("/image/generate")) return Response.json({ image_url: "https://media.test/photo.jpg", id: "media-1" });
+            if (path === "/chat") {
+              requests.push(JSON.parse(String(init?.body)));
+              return Response.json({ choices: [{ message: { content: "", tool_calls: [
+                { type: "function", id: "a", function: { name: "speak", arguments: '{"text":"刚拍到一只超可爱的猫！给你看～"}' } },
+                { type: "function", id: "b", function: { name: "generate_image", arguments: '{"mode":"full-prompt","full_prompt":"a cute cat photo"}' } },
+              ] } }] });
+            }
+            throw new Error("unexpected " + path);
+          },
+        });
+        const reply = await client.proactiveInteract({
+          requestTypes: [InteractRequestType.AUTO, InteractRequestType.TEXT, InteractRequestType.VOICE, InteractRequestType.IMAGE],
+          allowVoice: true,
+          authorizeMedia: async () => { authorized++; return true; },
+        });
+        assert.equal(reply.status, "success");
+        assert.equal(reply.textResponse, "刚拍到一只超可爱的猫！给你看～");
+        assert.equal(reply.imageUrl, "https://media.test/photo.jpg");
+        assert.equal(reply.imageMediaId, "media-1");
+        assert.equal(authorized, 1);
+        assert.ok(requests[0].tools.some((t: any) => t.function.name === "generate_image"));
+      },
+    },
+    {
+      name: "proactive without media offers no image tool and the prompt forbids promising one",
+      run: async () => {
+        const requests: any[] = [];
+        const client = new CyberSoulClient({
+          backendUrl: "https://backend.test", characterKey: "fixture",
+          llmConfig: { provider: "test-proactive-nomedia", model: "test", apiKey: "fixture" },
+          fetchImpl: async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            if (path.endsWith("/template")) return Response.json({
+              apiUrl: "https://provider.test/chat", headersTemplate: {}, basePayload: {},
+              responsePath: "choices.0.message.content", toolsPayloadTemplate: { tools: "{{tools}}" },
+              toolCallsResponsePath: "choices.0.message.tool_calls", toolCallArgsResponsePath: "function.arguments",
+            });
+            if (path.endsWith("/state")) return Response.json({
+              data: { name: "Test", current_time: new Date().toISOString(), dynamic_context: { temperature: 70 } },
+            });
+            if (path.endsWith("/wardrobe") || path.endsWith("/moments")) return Response.json({ data: [] });
+            if (path === "/chat") {
+              requests.push(JSON.parse(String(init?.body)));
+              return Response.json({ choices: [{ message: { content: "", tool_calls: [
+                { type: "function", id: "a", function: { name: "speak", arguments: '{"text":"刚拍到一只超可爱的猫！给你看～"}' } },
+              ] } }] });
+            }
+            throw new Error("unexpected " + path);
+          },
+        });
+        const reply = await client.proactiveInteract({ requestTypes: [InteractRequestType.AUTO, InteractRequestType.TEXT] });
+        assert.equal(reply.status, "success");
+        assert.equal(reply.textResponse, "刚拍到一只超可爱的猫！给你看～");
+        assert.equal(reply.imageUrl, undefined);
+        assert.ok(!requests[0].tools?.some((t: any) => t.function.name === "generate_image"));
+        assert.ok(/Photos are unavailable for this message/.test(requests[0].messages[0].content));
+      },
+    },
+    {
       name: "malformed native and classic responses fail explicitly after one repair, never skip",
       run: async () => {
         const llm = new ScriptedLLM([

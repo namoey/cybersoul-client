@@ -15,6 +15,11 @@ import {
   getOutfitSelectionPrompt as sharedGetOutfitSelectionPrompt,
 } from "./event.js";
 import {
+  buildScheduleJsonSchemaString,
+  SCHEDULE_POLICY_PROMPT,
+  SCHEDULE_TOOL_POLICY,
+} from "./schedule.js";
+import {
   TEXT_RESPONSE_JSON_HINT,
   ACTION_TEXT_JSON_HINT,
   GIFT_OUTFIT_DESCRIPTION_TEXT_DESCRIPTION,
@@ -580,6 +585,7 @@ export function buildInteractModalitiesInstruction(
   }
 
   instructions.push(classic ? getTriggerEventPolicyPrompt() : EVENT_TOOL_POLICY);
+  instructions.push(classic ? SCHEDULE_POLICY_PROMPT : SCHEDULE_TOOL_POLICY);
   instructions.push(`      ${getOutfitAcquisitionPolicyPrompt(classic)}`);
   return instructions.join("\n  ");
 }
@@ -640,10 +646,13 @@ When you DO skip: ${embedJsonSchemaHint ? 'set the field named EXACTLY "shouldSk
   "triggerEvent": {
     ${getEventSchemaParams(state.dynamic_context?.userNickname)}
   },
+  "updateSchedule": {
+    ${buildScheduleJsonSchemaString()}
+  },
   ${getImageSchemaParams(requestedOthers.includes(InteractRequestType.IMAGE))},
   ${getVoiceSchemaFromState(state, requestedOthers.includes(InteractRequestType.VOICE))}
 }
-Note: Always include "isEndTurn". If "imageParams", "voiceArgs", "triggerEvent", "giftOutfit", "userAnalysis", or "followUpInMins" are not needed, set them to null. "stateUpdate" cannot be null.${allowSkip ? ' To skip, use the EXACT field name "shouldSkipInteract" (never "skip" or any shorthand) set to true, with "skipReason" as one short sentence, and set EVERY other field to null (no textResponse, no stateUpdate, no media).' : ''} Return valid raw JSON only.`
+Note: Always include "isEndTurn". If "imageParams", "voiceArgs", "triggerEvent", "updateSchedule", "giftOutfit", "userAnalysis", or "followUpInMins" are not needed, set them to null. "stateUpdate" cannot be null.${allowSkip ? ' To skip, use the EXACT field name "shouldSkipInteract" (never "skip" or any shorthand) set to true, with "skipReason" as one short sentence, and set EVERY other field to null (no textResponse, no stateUpdate, no media).' : ''} Return valid raw JSON only.`
     : "";
 
   // The intro line differs between paths:
@@ -667,7 +676,8 @@ ${modalitiesInstruction}
 [TURN BEHAVIOR — WHAT TO DO THIS TURN]
 Every turn you adjust trust: positive +1, negative -1, neutral 0. Reflect this as a small integer in your relationship temperature update.
 
-SCENE & OUTFIT: Track your current physical scene and your current look. Keep the same look by default; update it only when the scene implies a change (e.g., getting ready for bed, heading out).
+SCENE & OUTFIT: Track your current physical scene and your current look. Update the scene whenever physical reality materially changes — most importantly when you and the user become physically TOGETHER in person (a meetup, a sudden encounter, arriving where they are) or part ways — and when the location/activity changes; update the look when the scene implies an outfit change (e.g., getting ready for bed, heading out). Keep both the same otherwise.
+SCHEDULE VS REALITY: You also see your plan's 'Active Event' / 'Next Event'. When what is ACTUALLY happening contradicts what the remaining plan assumes — you are together in person while the plan still has you elsewhere, or an activity drifted far off its planned time — tell the system via ${embedJsonSchemaHint ? "'updateSchedule'" : "update_schedule"} (the backend rebuilds the rest of today around reality; it throttles repeats). When the USER proposes a new activity and you accept, use ${embedJsonSchemaHint ? "'triggerEvent'" : "trigger_event"} instead — never both for the same cause.
 
 USER ANALYSIS: Extract facts ONLY about the HUMAN USER (the person you are talking TO) from their VERY LAST MESSAGE.
 - NEVER record anything about YOURSELF. Your own traits, hobbies, boundaries, preferences, or dialogue style — even though similar category names exist — do NOT belong in userAnalysis. If the subject of the fact is you (the character), skip it entirely.
@@ -780,7 +790,7 @@ Set "followUpInMins" to a realistic number of minutes when this reply leaves som
 {
   "shouldSkipProactive": false,
   "skipReason": null,
-  "actionText": "(Scene descriptions, physical actions, expressions, inner feelings) ONLY.",
+  "actionText": "(Scene descriptions, physical actions, expressions, inner feelings) ONLY. Never wrap it in parentheses ( ) or （ ） — the app displays its own.",
   "textResponse": "Spoken dialogue ONLY.",
   "stateUpdate": { "temperatureDelta": 0, "ongoingScene": { "scene": "...", "outfit": "..." } },
   "giftOutfit": { "descriptionText": "Concise description of the newly acquired outfit to add into wardrobe." },

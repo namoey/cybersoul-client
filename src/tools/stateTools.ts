@@ -118,7 +118,8 @@ export function buildUpdateStateTool(): Tool<
             },
             ongoingScene: {
               type: ["object", "string", "null"],
-              description: "Track current physical scene and outfit. Keep same by default; change only if scene implies changing clothes.",
+              description:
+                "Track the current physical scene and outfit. Update the scene whenever physical reality materially changes — most importantly when you and the user become physically TOGETHER in person (a meetup, a sudden encounter, arriving where they are) or part ways — and when the location/activity changes (gym, shower, sleep, going out); update the outfit when the scene implies a clothes change. Keep both the same otherwise.",
               properties: {
                 scene: {
                   type: "string",

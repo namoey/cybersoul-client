@@ -127,7 +127,8 @@ function runTests() {
         const intent = extractIntentFromRawText(leak);
         assert.ok(intent);
         assert.equal(intent!.textResponse, "hi");
-        assert.equal(intent!.actionText, "(waves)");
+        // Paren-normalized: renderers add their own parens around the action.
+        assert.equal(intent!.actionText, "waves");
       },
     },
     {
@@ -215,6 +216,35 @@ function runTests() {
       },
     },
     {
+      name: "classic updateSchedule field maps to scheduleRefresh (reality-drift refresh)",
+      run: () => {
+        const raw = JSON.stringify({
+          textResponse: "我也没想到会在这碰到你！",
+          updateSchedule: {
+            reason: "剧情推进到突然见面：现在和用户在咖啡厅，原计划的下午工作安排已不成立",
+          },
+        });
+        const intent = extractIntentFromRawText(raw);
+        assert.ok(intent, "expected intent with updateSchedule");
+        assert.equal(intent!.textResponse, "我也没想到会在这碰到你！");
+        assert.deepEqual(intent!.scheduleRefresh, {
+          reason: "剧情推进到突然见面：现在和用户在咖啡厅，原计划的下午工作安排已不成立",
+        });
+      },
+    },
+    {
+      name: "null updateSchedule slot is skipped (matches the other null tool slots)",
+      run: () => {
+        const raw = JSON.stringify({
+          textResponse: "ok",
+          updateSchedule: null,
+        });
+        const intent = extractIntentFromRawText(raw);
+        assert.ok(intent);
+        assert.equal(intent!.scheduleRefresh, undefined);
+      },
+    },
+    {
       name: "formatting variants normalize — camelCase / casing / separators match canonical",
       run: () => {
         // normalizeToolKey collapses these to "skipturn" == canonical skip_turn,
@@ -282,7 +312,8 @@ function runTests() {
         const intent = extractIntentFromRawText(flat);
         assert.ok(intent);
         assert.equal(intent!.textResponse, "flat reply");
-        assert.equal(intent!.actionText, "(flat action)");
+        // Paren-normalized: renderers add their own parens around the action.
+        assert.equal(intent!.actionText, "flat action");
         assert.equal(intent!.stateUpdate!.temperatureDelta, 2);
       },
     },

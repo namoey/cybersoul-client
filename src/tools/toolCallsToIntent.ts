@@ -14,7 +14,9 @@
  * Mapping rules (mirror the schema in §3.1 / tools/*):
  *
  *   speak({ text, actionText })
- *     → textResponse, actionText
+ *     → textResponse, actionText   (actionText paren-normalized —
+ *                                   renderers add their own parens; see
+ *                                   utils/actionText.utils.ts)
  *
  *   generate_image({ ...imageParams })
  *     → imageParams
@@ -30,6 +32,9 @@
  *
  *   trigger_event({ ... })
  *     → triggerEvent
+ *
+ *   update_schedule({ reason })
+ *     → scheduleRefresh = { reason }
  *
  *   gift_outfit({ descriptionText })
  *     → giftOutfit = { descriptionText }
@@ -59,6 +64,7 @@
 import type { DispatcherIntent } from "../types.js";
 import type { LLMToolCall } from "../types.js";
 import { decodeLiteralEscapes } from "../utils/json.utils.js";
+import { normalizeActionText } from "../utils/actionText.utils.js";
 
 /**
  * Fold a list of tool calls into a `DispatcherIntent`. Pure function —
@@ -97,7 +103,13 @@ export function toolCallsToIntent(toolCalls: LLMToolCall[]): DispatcherIntent {
         // Decode literal \n the model double-escaped in tool args so the
         // app renders real line breaks instead of the characters \n.
         if (typeof args.text === "string") intent.textResponse = decodeLiteralEscapes(args.text);
-        if (typeof args.actionText === "string") intent.actionText = decodeLiteralEscapes(args.actionText);
+        if (typeof args.actionText === "string") {
+          // Strip the parentheses the model wrapped the action in — every
+          // renderer adds its own for display, so keeping them doubles up
+          // ("((微笑))"). See utils/actionText.utils.ts.
+          const actionText = normalizeActionText(decodeLiteralEscapes(args.actionText));
+          if (actionText) intent.actionText = actionText;
+        }
         break;
       }
       case "generate_image": {
@@ -150,6 +162,12 @@ export function toolCallsToIntent(toolCalls: LLMToolCall[]): DispatcherIntent {
           scheduledDateStr:
             typeof args.scheduledDateStr === "string" ? args.scheduledDateStr : null,
         };
+        break;
+      }
+      case "update_schedule": {
+        if (typeof args.reason === "string" && args.reason.trim()) {
+          intent.scheduleRefresh = { reason: args.reason.trim() };
+        }
         break;
       }
       case "gift_outfit": {

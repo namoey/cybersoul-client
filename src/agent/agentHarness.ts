@@ -24,6 +24,7 @@ import {
   buildGenerateVoiceTool,
   buildGiftOutfitTool,
   buildTriggerEventTool,
+  buildUpdateScheduleTool,
   buildUpdateStateTool,
   decideTurn,
   isTurnTool,
@@ -873,6 +874,19 @@ export class AgentHarness {
           .then((r: TriggerEventResult) => {
             if (r.triggered) triggeredEvent = r.triggered;
           }),
+      );
+    }
+
+    // [1b] scheduleRefresh — reality diverged from the plan (e.g. the story
+    // advanced to an unplanned in-person encounter). Fire-and-forget with
+    // the same swallow semantics; the backend recomputes asynchronously and
+    // throttles repeats, so nothing is awaited back into the turn.
+    if (parsedIntent.scheduleRefresh && !skip.has("update_schedule")) {
+      const updateSchedule = buildUpdateScheduleTool();
+      tasks.push(
+        this.withToolEvents("update_schedule", parsedIntent.scheduleRefresh as Record<string, unknown>, () =>
+          updateSchedule.execute(parsedIntent.scheduleRefresh!, toolCtx),
+        ),
       );
     }
 

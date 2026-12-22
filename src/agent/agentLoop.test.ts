@@ -849,7 +849,9 @@ async function runTests() {
         );
 
         assert.equal(result.parsedIntent.textResponse, "你好呀！");
-        assert.equal(result.parsedIntent.actionText, "(微笑)");
+        // actionText "(微笑)" is paren-normalized to "微笑" — renderers
+        // (chat bubble / history transcript) add their own parentheses.
+        assert.equal(result.parsedIntent.actionText, "微笑");
         assert.ok(
           !result.parsedIntent.textResponse?.includes("{"),
           "raw JSON must not leak — textResponse should be the recovered dialogue",

@@ -77,6 +77,11 @@ export interface OndemandEventPayload {
   scheduledDateStr?: string;
 }
 
+/** Payload accepted by POST /characters/schedule/refresh (`update_schedule`). */
+export interface ScheduleRefreshPayload {
+  reason?: string;
+}
+
 /** Payload accepted by POST /characters/moments. */
 export interface SaveMomentPayload {
   archive?: MemoryArchive;
@@ -512,6 +517,29 @@ export class CyberSoulApi {
     );
     if (!res.ok) {
       throw new Error("Backend failed to schedule the on-demand event");
+    }
+  }
+
+  /**
+   * POST /api/v1/cyber-soul/characters/schedule/refresh. Asks the backend to
+   * recompute the remainder of today's schedule from the current time via
+   * the LLM, because the character's actual situation diverged from what the
+   * plan assumed. Fire-and-forget server-side (the LLM pass runs in the
+   * background and repeats are throttled), so this resolves as soon as the
+   * request is accepted. Throws when the backend rejects the request.
+   */
+  async requestScheduleRefresh(
+    payload: ScheduleRefreshPayload,
+  ): Promise<void> {
+    const res = await this.apiFetch(
+      "/api/v1/cyber-soul/characters/schedule/refresh",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    );
+    if (!res.ok) {
+      throw new Error("Backend failed to refresh the schedule");
     }
   }
 

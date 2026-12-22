@@ -6,13 +6,14 @@ import { STATE_FIELDS, USER_ANALYSIS_CATEGORIES } from "../prompts/intent.js";
 
 const tools = [
   "speak", "update_state", "generate_image", "generate_voice", "trigger_event",
-  "gift_outfit", "like_picture", "end_turn", "skip_turn", "skip_proactive",
+  "update_schedule", "gift_outfit", "like_picture", "end_turn", "skip_turn", "skip_proactive",
 ];
 const normalize = (name: string) => name.toLowerCase().replace(/[-_ ]/g, "");
 const aliases = new Map(tools.map(name => [normalize(name), name]));
 for (const [key, name] of Object.entries({
   like: "like_picture", image: "generate_image", voice: "generate_voice",
   event: "trigger_event", gift: "gift_outfit", state: "update_state", end: "end_turn",
+  schedule: "update_schedule",
 })) aliases.set(key, name);
 
 export function isTurnTool(name: string): boolean {
@@ -49,6 +50,8 @@ function validArgs(name: string, args: Record<string, unknown>): boolean {
       return isDialogueText(args.descriptionText);
     case "trigger_event":
       return isDialogueText(args.eventDescription) && (!args.eventTitle || isDialogueText(args.eventTitle));
+    case "update_schedule":
+      return isDialogueText(args.reason);
     case "update_state": {
       const { stateUpdate: state, userAnalysis, followUpInMins } = args;
       if (state != null && !isRecord(state)) return false;

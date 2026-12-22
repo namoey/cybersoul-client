@@ -568,6 +568,18 @@ export interface DispatcherIntent {
     scheduledDateStr?: string | null;
   } | null;
   /**
+   * `update_schedule` tool: the character's actual situation diverged from
+   * what today's plan assumed for the rest of the day (e.g. the story
+   * advanced to an unplanned in-person encounter) and no event was
+   * committed for it. The backend recomputes the remaining schedule from
+   * the current time via the LLM. Distinct from `triggerEvent`: that
+   * commits a new event (and the backend already re-arranges around it);
+   * this only re-plans the existing day to match reality.
+   */
+  scheduleRefresh?: {
+    reason: string;
+  } | null;
+  /**
    * Dispatcher-LLM decision: the character is stepping away mid-activity
    * with a promised comeback ("I'm cooking, give me a few minutes") and
    * should dynamically reach out again after this many minutes.

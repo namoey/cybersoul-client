@@ -29,6 +29,9 @@ export type { GiftOutfitResult } from "./wardrobeTools.js";
 export { buildTriggerEventTool } from "./eventTools.js";
 export type { TriggerEventResult } from "./eventTools.js";
 
+export { buildUpdateScheduleTool } from "./scheduleTools.js";
+export type { UpdateScheduleResult } from "./scheduleTools.js";
+
 export {
   buildRecallChatHistoryTool,
   formatRecallTranscript,

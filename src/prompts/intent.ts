@@ -12,14 +12,14 @@ export const TEXT_RESPONSE_DESCRIPTION =
   "Spoken dialogue ONLY. Never include actions or parentheses. This is what the character says out loud.";
 
 export const ACTION_TEXT_DESCRIPTION =
-  "(Scene descriptions, physical actions, expressions, inner feelings) ONLY. Never include spoken dialogue here.";
+  "(Scene descriptions, physical actions, expressions, inner feelings) ONLY. Never include spoken dialogue here. NEVER wrap the action in parentheses — ASCII ( ) or full-width （ ）: the app adds its own parentheses when displaying it, so yours would double up and any parenthesis you emit is stripped.";
 
 /** Legacy JSON hint uses "textResponse" as the key name. */
 export const TEXT_RESPONSE_JSON_HINT =
   "Spoken dialogue ONLY. Never include actions or parentheses.";
 
 export const ACTION_TEXT_JSON_HINT =
-  "(Scene descriptions, physical actions, expressions, inner feelings) ONLY. Never include spoken dialogue here.";
+  "(Scene descriptions, physical actions, expressions, inner feelings) ONLY. Never include spoken dialogue here. NEVER wrap the action in parentheses ( ) or （ ）: the app displays its own parentheses around it, so yours would double up.";
 
 // ── gift_outfit (descriptionText) ─────────────────────────────────
 
@@ -54,7 +54,8 @@ export const STATE_FIELDS: Record<string, StateFieldHint> = {
 };
 
 export const ONGOING_SCENE_FIELDS: Record<string, string> = {
-  scene: "Current physical scene/activity",
+  scene:
+    "Current physical scene/activity — make it explicit when you are physically together with the user in person, and when that ends",
   outfit:
     "Character's current overall look — how they are presenting themselves right now",
 };

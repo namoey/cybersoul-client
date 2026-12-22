@@ -51,13 +51,36 @@ function runTests() {
       },
     },
     {
-      name: "toolCallsToIntent — speak maps to textResponse + actionText",
+      name: "toolCallsToIntent — speak maps to textResponse + actionText (parens stripped: renderers add their own)",
       run: () => {
         const intent = toolCallsToIntent([
           makeToolCall("speak", { text: "hello", actionText: "(smiles)" }),
         ]);
         assert.equal(intent.textResponse, "hello");
-        assert.equal(intent.actionText, "(smiles)");
+        assert.equal(intent.actionText, "smiles");
+      },
+    },
+    {
+      name: "toolCallsToIntent — speak actionText strips full-width and double-wrapped parens (doubling bug)",
+      run: () => {
+        const intent = toolCallsToIntent([
+          makeToolCall("speak", { text: "你好", actionText: "（她笑了笑）" }),
+        ]);
+        assert.equal(intent.actionText, "她笑了笑");
+
+        const doubled = toolCallsToIntent([
+          makeToolCall("speak", { text: "你好", actionText: "((微笑))" }),
+        ]);
+        assert.equal(doubled.actionText, "微笑");
+      },
+    },
+    {
+      name: "toolCallsToIntent — speak actionText that is only parentheses is dropped entirely",
+      run: () => {
+        const intent = toolCallsToIntent([
+          makeToolCall("speak", { text: "hello", actionText: "（）" }),
+        ]);
+        assert.equal(intent.actionText, undefined);
       },
     },
     {
@@ -121,6 +144,28 @@ function runTests() {
         assert.equal(intent.triggerEvent!.eventDescription, "lunch");
         assert.equal(intent.triggerEvent!.eventTitle, "Lunch date");
         assert.equal(intent.triggerEvent!.durationMins, 90);
+      },
+    },
+    {
+      name: "toolCallsToIntent — update_schedule maps to scheduleRefresh {reason}",
+      run: () => {
+        const intent = toolCallsToIntent([
+          makeToolCall("update_schedule", {
+            reason: "met the user at the café, plan's office blocks no longer hold",
+          }),
+        ]);
+        assert.deepEqual(intent.scheduleRefresh, {
+          reason: "met the user at the café, plan's office blocks no longer hold",
+        });
+      },
+    },
+    {
+      name: "toolCallsToIntent — update_schedule with a blank reason is dropped (nothing to send)",
+      run: () => {
+        const intent = toolCallsToIntent([
+          makeToolCall("update_schedule", { reason: "   " }),
+        ]);
+        assert.equal(intent.scheduleRefresh, undefined);
       },
     },
     {

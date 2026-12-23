@@ -175,6 +175,50 @@ async function runTests() {
       },
     },
     {
+      name: "invalid tool batch still dispatches its parseable update_state before dialogue recovery",
+      run: async () => {
+        const executed: any[] = [];
+        const tools = [
+          { name: "speak", description: "speak", inputSchema: {}, execute: async () => ({}) },
+          {
+            name: "update_state", description: "state", inputSchema: {},
+            execute: async (args: any) => {
+              executed.push(args);
+              return { persisted: { status: "success" } };
+            },
+          },
+        ];
+        const stateArgs = {
+          stateUpdate: { temperatureDelta: 1 },
+          userAnalysis: {
+            newFactsLearned: [
+              { category: "hobby", value: "photography", subject: "user", evidence: "我最近喜欢上了摄影" },
+            ],
+          },
+        };
+        const llm = new ScriptedLLM([
+          {
+            textResponse: "",
+            toolCalls: [
+              { name: "speak", arguments: '{"text":' },
+              { name: "update_state", arguments: JSON.stringify(stateArgs) },
+            ],
+          },
+        ]);
+        llm.generate = async () => '{"textResponse":"好呀"}';
+        const harness = new AgentHarness(llm, new EventStream(), false, undefined, () => [
+          { role: "user", content: "correction" },
+        ]);
+        const result = await harness.runInteractDispatchLoop(
+          [], tools, new ToolRegistry(tools), buildToolCtx(), { maxIterations: 3 },
+        );
+        assert.equal(result.parsedIntent.textResponse, "好呀");
+        assert.equal(executed.length, 1, "the parseable update_state must survive the invalid batch");
+        assert.equal(executed[0].userAnalysis.newFactsLearned[0].value, "photography");
+        assert.ok(result.loopDispatchedTools?.has("update_state"), "client must skip re-running update_state");
+      },
+    },
+    {
       name: "proactive text and photo are generated in the same turn when media is authorized",
       run: async () => {
         let authorized = 0;

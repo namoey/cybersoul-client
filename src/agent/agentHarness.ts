@@ -455,10 +455,22 @@ export class AgentHarness {
         !isTurnTool(call.name) && toolRegistry.get(call.name) && parseArguments(call));
       if (decision.kind === "invalid" && (!lookups.length || repairing)) {
         if (this.dialogueCorrection) {
+          // The recovery below abandons the model's tool batch. The
+          // update_state PATCH is cheap, server-validated and carries the
+          // userAnalysis facts the codex is built from — execute any
+          // parseable update_state call before dropping the batch, or every
+          // recovered turn silently loses the user facts the model did
+          // extract. Media tools stay excluded: they only run on valid turns.
+          await this.preserveStateWrites(result, toolRegistry, toolCtx, loopDispatchedTools);
           const recovered = await this.recoverDialogue(result, recalled, iter < maxIterations, maxTokens);
           return { parsedIntent: recovered.intent, loopDispatchedTools, loopMedia };
         }
-        if (repairing || iter === maxIterations) throw new CyberSoulInvalidOutputError();
+        if (repairing || iter === maxIterations) {
+          // Same preservation before the hard failure: the reply dies, the
+          // learned facts should not.
+          await this.preserveStateWrites(result, toolRegistry, toolCtx, loopDispatchedTools);
+          throw new CyberSoulInvalidOutputError();
+        }
         repairing = true;
         totalChars += RETRY_TOOLS.length;
         continue;
@@ -725,6 +737,36 @@ export class AgentHarness {
    * image generation. The "fire `{}` even when the PATCH fails or
    * there's nothing to send" behavior from §5.4 item 2 is preserved.
    */
+  /**
+   * Execute a parseable `update_state` call from a tool batch the loop is
+   * about to abandon (invalid batch → dialogue recovery or hard failure).
+   * The PATCH is the only channel userAnalysis facts reach the codex
+   * through, so dropping the batch must not drop them. Idempotent guard:
+   * only runs when the loop has not already dispatched update_state, and
+   * marks it dispatched so the client skips its own re-run.
+   */
+  private async preserveStateWrites(
+    result: LLMChatResult,
+    toolRegistry: import("../tools/toolRegistry.js").ToolRegistry,
+    toolCtx: ToolContext,
+    loopDispatchedTools: Set<string>,
+  ): Promise<void> {
+    if (loopDispatchedTools.has("update_state")) return;
+    const call = result.toolCalls.find(c => c.name === "update_state");
+    if (!call) return;
+    const args = parseArguments(call);
+    if (!args) return;
+    const tool = toolRegistry.get("update_state");
+    if (!tool) return;
+    loopDispatchedTools.add("update_state");
+    try {
+      await this.withToolEvents("update_state", args, () => tool.execute(args, toolCtx));
+    } catch {
+      // Non-fatal by design — update_state's legacy semantics are
+      // null-on-failure and the turn is already being recovered.
+    }
+  }
+
   startInteractStateUpdate(
     parsedIntent: DispatcherIntent,
     toolCtx: ToolContext,

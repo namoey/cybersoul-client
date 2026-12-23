@@ -87,7 +87,7 @@ export function buildUpdateStateTool(): Tool<
   return {
     name: "update_state",
     description:
-      "PATCH the character's dynamic context (relationship temperature, scene, nicknames, user analysis). Returns the server-authoritative post-write snapshot.",
+      "PATCH the character's dynamic context (relationship temperature, scene, nicknames, user analysis). Returns the server-authoritative post-write snapshot. You MUST include userAnalysis whenever the user's very last message self-discloses anything durable about them — a name, job, age, hobby, taste, preference, limit, or a directive about how they want you to talk to them (e.g. \"别啰嗦\", \"be concise\"). A fact the user states about themselves stays subject \"user\" even when it overlaps your own persona.",
     inputSchema: {
       type: "object",
       properties: {
@@ -135,7 +135,7 @@ export function buildUpdateStateTool(): Tool<
         },
         userAnalysis: {
           type: "object",
-          description: "Extract facts ONLY about the HUMAN USER (the person you are talking TO) from their VERY LAST MESSAGE. NEVER extract facts about yourself — your own personality traits, hobbies, boundaries, communication style, or anything from your persona definition must NOT appear here. Exclude transient activities.",
+          description: "Extract facts ONLY about the HUMAN USER (the person you are talking TO) from their VERY LAST MESSAGE. MANDATORY whenever that message self-discloses anything durable (name, job, age, hobby, preference, limit, or a directive about how they want you to talk to them, e.g. \"别啰嗦\"). NEVER extract facts about yourself — your own personality traits, hobbies, boundaries, communication style, or anything from your persona definition must NOT appear here; a user's statement about themselves keeps subject \"user\" even when it overlaps your persona. Exclude transient activities. Skip only exact repeats of already-recorded facts; related-but-distinct statements are new.",
           properties: {
             newFactsLearned: {
               type: "array",

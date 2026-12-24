@@ -226,6 +226,14 @@ export interface ProactiveParams {
    */
   systemPromptFragment?: string;
   /**
+   * Reply-format convention. `"chat-burst"` layers the one-message-per-
+   * line convention onto the dialogue value (hosts render each line as
+   * its own IM bubble); `"default"` (or omitted) keeps the
+   * single-paragraph behavior — byte-identical prompt. Same contract
+   * as InteractParams.replyFormat — see there for the details.
+   */
+  replyFormat?: import("./prompts/replyFormat.js").ReplyFormat;
+  /**
    * Phase 3.1b — optional extra tools. Same contract as
    * InteractParams.extraTools — see there for execution semantics.
    */
@@ -322,7 +330,18 @@ export interface InteractParams {
    * and places it AFTER `[COMPLIANCE BOUNDARY]` (which remains highest
    * priority) but BEFORE the character identity block.
    */
-  systemPromptFragment?: string;  /**
+  systemPromptFragment?: string;
+  /**
+   * Reply-format convention. `"chat-burst"` teaches the model to split
+   * the dialogue value (textResponse / speak text) into
+   * one-message-per-line so hosts can render each line as its own IM
+   * bubble ("弹幕式" replies) — see [CHAT_BURST_PROMPT] for the exact
+   * convention and its hard-won wording rules. `"default"` (or
+   * omitted) keeps the long-standing single-paragraph behavior and a
+   * byte-identical prompt. Composes with a caller's own
+   * `systemPromptFragment` (caller fragment first).
+   */
+  replyFormat?: import("./prompts/replyFormat.js").ReplyFormat;  /**
    * Phase 3.1b — optional extra tools to register alongside the built-in
    * toolset. Lets host apps register character-specific capabilities
    * (e.g. "remember my birthday", "check my calendar") that the LLM

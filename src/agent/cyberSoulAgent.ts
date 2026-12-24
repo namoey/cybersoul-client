@@ -64,6 +64,7 @@ import type {
   Tool,
 } from "./types.js";
 import type { HistoryCompactionConfig } from "../types.js";
+import type { ReplyFormat } from "../prompts/replyFormat.js";
 import { AsyncEventQueue } from "./asyncEventQueue.js";
 
 export class CyberSoulAgent {
@@ -71,6 +72,7 @@ export class CyberSoulAgent {
   private readonly hooks: Hook[];
   private readonly customTools: Tool[];
   private readonly systemPromptFragment: string | undefined;
+  private readonly replyFormat: ReplyFormat | undefined;
   private readonly agentLoopConfig: AgentLoopConfig | undefined;
   private readonly historyCompactionConfig: HistoryCompactionConfig | undefined;
 
@@ -120,6 +122,7 @@ export class CyberSoulAgent {
     this.hooks = options.hooks ? [...options.hooks] : [];
     this.customTools = options.tools ? [...options.tools] : [];
     this.systemPromptFragment = options.persona?.systemPromptFragment;
+    this.replyFormat = options.persona?.replyFormat;
     this.agentLoopConfig = options.agentLoop;
     this.historyCompactionConfig = options.historyCompaction;
   }
@@ -135,6 +138,18 @@ export class CyberSoulAgent {
   ): string | undefined {
     if (turnLevel !== undefined) return turnLevel;
     return this.systemPromptFragment;
+  }
+
+  /**
+   * Resolve the effective replyFormat for a turn: caller's per-turn
+   * value wins over the agent's persona-level value. `undefined` when
+   * neither is set → `"default"` behavior, byte-identical prompt.
+   */
+  private resolveReplyFormat(
+    turnLevel: ReplyFormat | undefined,
+  ): ReplyFormat {
+    if (turnLevel !== undefined) return turnLevel;
+    return this.replyFormat ?? "default";
   }
 
   /**
@@ -206,6 +221,9 @@ export class CyberSoulAgent {
       systemPromptFragment: this.resolveSystemPromptFragment(
         params.systemPromptFragment,
       ),
+      // Reply-format convention — persona-level default, per-turn
+      // override (the client composes it into the host-fragment slot).
+      replyFormat: this.resolveReplyFormat(params.replyFormat),
       // Phase 3.1b — register the agent's custom tools alongside the
       // built-in toolset. Caller's per-turn extraTools (if any) wins
       // over the constructor-level persona tools.
@@ -296,6 +314,9 @@ export class CyberSoulAgent {
       systemPromptFragment: this.resolveSystemPromptFragment(
         params.systemPromptFragment,
       ),
+      // Reply-format convention — persona-level default, per-turn
+      // override (the client composes it into the host-fragment slot).
+      replyFormat: this.resolveReplyFormat(params.replyFormat),
       extraTools: this.resolveExtraTools(params.extraTools),
       embedJsonSchemaHint: false,
       historyCompaction: this.resolveHistoryCompaction(

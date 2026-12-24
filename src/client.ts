@@ -39,6 +39,7 @@ import {
   buildSummarizerContextBlock,
   buildSummarizerPromptMessages,
 } from "./prompts/promptBuilders.js";
+import { composeHostFragment } from "./prompts/replyFormat.js";
 import {
   parseVoiceDirectorArgs,
   sanitizeTextForVoice,
@@ -523,7 +524,10 @@ export class CyberSoulClient {
       isAuto,
       requestedOthers,
       allowSkip: params.allowSkip === true,
-      systemPromptFragment: params.systemPromptFragment,
+      systemPromptFragment: composeHostFragment(
+        params.systemPromptFragment,
+        params.replyFormat,
+      ),
       embedJsonSchemaHint,
     });
 
@@ -604,7 +608,10 @@ export class CyberSoulClient {
       availableOutfits,
       imageAllowed,
       voiceAllowed,
-      systemPromptFragment: params.systemPromptFragment,
+      systemPromptFragment: composeHostFragment(
+        params.systemPromptFragment,
+        params.replyFormat,
+      ),
       embedJsonSchemaHint,
     });
 

@@ -320,6 +320,15 @@ export interface PersonaConfig {
    * inject this — Phase 3.1 wires it into the prompt builder.
    */
   systemPromptFragment?: string;
+
+  /**
+   * Default reply-format convention for this persona — the value used
+   * when a turn does not pass `replyFormat` explicitly (per-turn wins
+   * over this). `"chat-burst"` layers the one-message-per-line
+   * convention onto the dialogue value; omitted keeps `"default"`.
+   * See InteractParams.replyFormat.
+   */
+  replyFormat?: import("../prompts/replyFormat.js").ReplyFormat;
 }
 
 /**

@@ -124,6 +124,58 @@ async function runTests() {
       },
     },
     {
+      name: "replyFormat — persona-level chat-burst reaches interact params",
+      run: async () => {
+        const mock = new MockClient();
+        const agent = new CyberSoulAgent({
+          client: mock as unknown as CyberSoulClient,
+          persona: { replyFormat: "chat-burst" },
+        });
+        await drainAgent(agent, { userMessage: "hi" });
+        assert.equal(mock.capturedInteractParams?.replyFormat, "chat-burst");
+      },
+    },
+    {
+      name: "replyFormat — persona-level chat-burst reaches proactive params",
+      run: async () => {
+        const mock = new MockClient();
+        const agent = new CyberSoulAgent({
+          client: mock as unknown as CyberSoulClient,
+          persona: { replyFormat: "chat-burst" },
+        });
+        for await (const _ev of agent.runProactive({})) {
+          // drain
+        }
+        assert.equal(mock.capturedProactiveParams?.replyFormat, "chat-burst");
+      },
+    },
+    {
+      name: "replyFormat — per-turn overrides persona-level",
+      run: async () => {
+        const mock = new MockClient();
+        const agent = new CyberSoulAgent({
+          client: mock as unknown as CyberSoulClient,
+          persona: { replyFormat: "chat-burst" },
+        });
+        await drainAgent(agent, {
+          userMessage: "hi",
+          replyFormat: "default",
+        });
+        assert.equal(mock.capturedInteractParams?.replyFormat, "default");
+      },
+    },
+    {
+      name: "replyFormat — no persona + no per-turn → default (legacy behavior)",
+      run: async () => {
+        const mock = new MockClient();
+        const agent = new CyberSoulAgent({
+          client: mock as unknown as CyberSoulClient,
+        });
+        await drainAgent(agent, { userMessage: "hi" });
+        assert.equal(mock.capturedInteractParams?.replyFormat, "default");
+      },
+    },
+    {
       name: "3.1a — no persona + no per-turn → undefined (no injection)",
       run: async () => {
         const mock = new MockClient();

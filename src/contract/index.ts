@@ -68,6 +68,9 @@ export type {
   MemoryArchive,
   MomentSummary,
 } from "../types.js";
+export type {
+  ReplyFormat,
+} from "../prompts/replyFormat.js";
 
 export { InteractRequestType } from "../types.js";
 export { isDialogueText } from "../tools/extractIntentFromRawText.js";

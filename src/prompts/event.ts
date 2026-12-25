@@ -51,12 +51,12 @@ export const EVENT_FIELDS: Record<string, EventFieldDef> = {
   scheduledDateStr: {
     type: "string",
     description:
-      "YYYY-MM-DD format. Optional. If the user specifies a future date like 'tomorrow', 'Saturday', or 'next week', calculate the exact calendar date based on the 'Current time' provided in the context. Otherwise, return null.",
+      "YYYY-MM-DD format. Optional. If the user specifies a future date like 'tomorrow', 'Saturday', or 'next week', calculate the exact calendar date based on the 'Current time' provided in the context. When the reference combines a future date with a time-of-day (e.g., '明晚', 'tomorrow night'), set BOTH this date and scheduledStartTimeStr. Otherwise, return null.",
   },
   scheduledStartTimeStr: {
     type: "string",
     description:
-      "HH:MM 24-hour format. Optional. Only if a specific time is agreed upon (e.g., '14:30'). Otherwise, return null.",
+      "HH:MM 24-hour format (e.g., '19:00'). CRITICAL: provide it whenever the accepted activity has ANY time anchor, not just exact clock times — an explicit time ('14:30', '8点', '8pm' → 24-hour form), a time-of-day word estimated to one concrete hour ('晚上'/'今晚'/'tonight' → '19:00'-'21:00', '傍晚'/'evening' → '18:00', '下午'/'afternoon' → '14:00', '中午'/'noon' → '12:00', '早上'/'morning' → '09:00', '深夜'/'late night' → '23:00'), or a date-only future plan ('下周六见', 'see you Saturday') with a natural default time (e.g., '19:00' for an evening hangout, '10:00' for an outing — with no time at all the appointment defaults to midnight). If that time-of-day has already passed per the 'Current time' in the context, the user effectively means now — use the current time. Return null ONLY when the activity starts immediately or the user gave no time reference at all — never drop a time reference the user made, or the event would be scheduled at the wrong moment.",
   },
   durationMins: {
     type: "number",

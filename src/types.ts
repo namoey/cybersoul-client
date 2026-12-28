@@ -138,6 +138,7 @@ export interface HistoryEntry {
 }
 
 export interface InteractMetadata {
+  companion?: import("./companion.js").CompanionCue;
   stateUpdate?: DispatcherIntent["stateUpdate"];
   userAnalysis?: DispatcherIntent["userAnalysis"];
   isEndTurn?: boolean;
@@ -215,6 +216,8 @@ export interface OutfitGiftedPayload {
 }
 
 export interface ProactiveParams {
+  /** Request an optional character reaction in this turn, without an extra model call. */
+  companionMode?: boolean;
   /** Voice is opt-in even for existing callers that pass reactive requestTypes. */
   allowVoice?: boolean;
   /** Authorize a paid primitive after the model decides, before generation. */
@@ -277,6 +280,8 @@ export interface ProactiveParams {
 }
 
 export interface ProactiveResponse {
+  companionIssue?: import("./companion.js").CompanionIssue;
+  companion?: import("./companion.js").CompanionCue;
   status: "success" | "skipped" | "error";
   isEndTurn?: boolean;
   reason?: string;
@@ -308,6 +313,8 @@ export interface ProactiveResponse {
 }
 
 export interface InteractParams {
+  /** Request an optional character reaction in this turn, without an extra model call. */
+  companionMode?: boolean;
   userMessage: string;
   localContext?: string;
   requestTypes?: InteractRequestType[];
@@ -458,6 +465,8 @@ export interface WardrobeItem {
 }
 
 export interface InteractResponse {
+  companionIssue?: import("./companion.js").CompanionIssue;
+  companion?: import("./companion.js").CompanionCue;
   status: "success" | "skipped" | "error";
   /**
    * Short explanation when `status === "skipped"` (the character chose not
@@ -526,6 +535,8 @@ export interface OngoingSceneState {
 }
 
 export interface DispatcherIntent {
+  companionIssue?: import("./companion.js").CompanionIssue;
+  companion?: import("./companion.js").CompanionCue;
   shouldSkipProactive?: boolean;
   skipReason?: string;
   /**

@@ -18,6 +18,7 @@
 
 import type { Tool } from "../agent/types.js";
 import type { InteractMetadata } from "../types.js";
+import { companionSchema, readCompanionCue, type CompanionCue } from "../companion.js";
 import {
   TEXT_RESPONSE_DESCRIPTION,
   ACTION_TEXT_DESCRIPTION,
@@ -35,37 +36,41 @@ export interface SpeakResult {
   metadata: InteractMetadata;
 }
 
-export const speakTool: Tool<
-  { text: string; actionText?: string },
+export function buildSpeakTool(companionMode = false): Tool<
+  { text: string; actionText?: string; companion?: CompanionCue },
   SpeakResult
-> = {
-  name: "speak",
-  description:
-    "Emit the character's spoken dialogue and accompanying scene action text. The harness converts this into the text-ready event and the response's textResponse/actionText fields.",
-  inputSchema: {
-    type: "object",
-    properties: {
-      text: {
-        type: "string",
-        description: TEXT_RESPONSE_DESCRIPTION,
+> {
+  return {
+    name: "speak",
+    description:
+      "Emit the character's spoken dialogue and accompanying scene action text. The harness converts this into the text-ready event and the response's textResponse/actionText fields.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        text: {
+          type: "string",
+          description: TEXT_RESPONSE_DESCRIPTION,
+        },
+        actionText: {
+          type: "string",
+          description: ACTION_TEXT_DESCRIPTION,
+        },
+        ...(companionMode ? { companion: companionSchema } : {}),
       },
-      actionText: {
-        type: "string",
-        description: ACTION_TEXT_DESCRIPTION,
-      },
+      required: companionMode ? ["text", "companion"] : ["text"],
     },
-    required: ["text"],
-  },
-  async execute(args) {
-    // Returns the args back — the loop/harness reads them via
-    // toolCallsToIntent and also emits text-ready when dispatching.
-    return {
-      text: args.text,
-      actionText: args.actionText,
-      metadata: {} as InteractMetadata,
-    };
-  },
-};
+    async execute(args) {
+      const companion = companionMode ? readCompanionCue(args.companion).companion : undefined;
+      return {
+        text: args.text,
+        actionText: args.actionText,
+        metadata: companion ? { companion } : {},
+      };
+    },
+  };
+}
+
+export const speakTool = buildSpeakTool();
 
 /** Marker result — presence of a `like_picture` call == true. */
 export interface LikePictureResult {

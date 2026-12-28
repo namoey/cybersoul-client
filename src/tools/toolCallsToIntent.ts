@@ -65,6 +65,7 @@ import type { DispatcherIntent } from "../types.js";
 import type { LLMToolCall } from "../types.js";
 import { decodeLiteralEscapes } from "../utils/json.utils.js";
 import { normalizeActionText } from "../utils/actionText.utils.js";
+import { readCompanionCue } from "../companion.js";
 
 /**
  * Fold a list of tool calls into a `DispatcherIntent`. Pure function —
@@ -100,6 +101,7 @@ export function toolCallsToIntent(toolCalls: LLMToolCall[]): DispatcherIntent {
 
     switch (call.name) {
       case "speak": {
+        Object.assign(intent, readCompanionCue(args.companion));
         // Decode literal \n the model double-escaped in tool args so the
         // app renders real line breaks instead of the characters \n.
         if (typeof args.text === "string") intent.textResponse = decodeLiteralEscapes(args.text);

@@ -541,6 +541,7 @@ export class AgentHarness {
                 text: decision.intent.textResponse!,
                 actionText: decision.intent.actionText,
                 metadata: {
+                  ...(toolCtx.params.companionMode && decision.intent.companion && { companion: decision.intent.companion }),
                   willGenerateVoice: hasVoiceInIteration,
                 },
               });

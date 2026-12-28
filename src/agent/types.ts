@@ -95,6 +95,7 @@ export interface ToolContext {
  * satisfy it without forcing a shared base class on the public types.
  */
 export interface TurnParams {
+  companionMode?: boolean;
   onMediaReady?: (payload: import("../types.js").MediaReadyPayload) => void;
   onOutfitGifted?: (
     payload: import("../types.js").OutfitGiftedPayload,

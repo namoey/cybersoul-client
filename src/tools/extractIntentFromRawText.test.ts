@@ -43,6 +43,23 @@ function runTests() {
 
   const tests: { name: string; run: () => void }[] = [
     {
+      name: "voice-only and recovered dialogue retain a validated cue, never extra actions",
+      run: () => {
+        const companion = { emotion: "shy", intensity: .75 };
+        const content = JSON.stringify({ textResponse: "hi", companion, stateUpdate: { unknown: 1 } });
+        const expected = { textResponse: "hi", companion };
+        assert.deepEqual(dialogueOnly({ textResponse: content, toolCalls: [] }), expected);
+        assert.deepEqual(readDialogueCorrection(content, false), { kind: "reply", intent: expected });
+        assert.deepEqual(extractIntentFromRawText(JSON.stringify({ voiceArgs: { textForVoice: "hi" }, companion }))?.companion, companion);
+        for (const bad of [{ emotion: "other" }, { intensity: "70%" }, { baseline: "angry" }, { command: "blink" }]) {
+          const result = extractIntentFromRawText(JSON.stringify({ textResponse: "hi", companion: { ...companion, ...bad } }));
+          assert.equal(result?.textResponse, "hi");
+          assert.equal(result?.companion, undefined);
+          assert.ok(result?.companionIssue);
+        }
+      },
+    },
+    {
       name: "only one explicit speaker is recoverable; never raw text, partial, mixed or ambiguous turns",
       run: () => {
         const text = (textResponse: string) => dialogueOnly({ textResponse, toolCalls: [] });

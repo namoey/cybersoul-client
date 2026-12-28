@@ -5,6 +5,7 @@ import {
   VoiceModelState,
 } from "../types.js";
 import { resolveTimeContext, getElapsedTimeInfo } from "../utils/time.utils.js";
+import { companionHint, companionInstruction } from "../companion.js";
 import { normalizeOngoingSceneState } from "../utils/state.utils.js";
 import { formatHistoryEntries } from "../utils/history.utils.js";
 import { buildImageJsonSchemaString } from "./image.js";
@@ -632,11 +633,11 @@ When you DO skip: ${embedJsonSchemaHint ? 'set the field named EXACTLY "shouldSk
   // Embedding a duplicate schema wastes tokens + can conflict with the
   // constrained-decoding mask.
   const schemaHint = embedJsonSchemaHint
-    ? `Output JSON Schema:
+    ? `${inputs.companionMode ? companionInstruction + "\n" : ""}Output JSON Schema:
 {
   ${allowSkip ? `"shouldSkipInteract": false,\n  "skipReason": null,` : `"shouldSkipInteract": null,`}
   "actionText": "${ACTION_TEXT_JSON_HINT}",
-  "textResponse": "${TEXT_RESPONSE_JSON_HINT}",
+  "textResponse": "${TEXT_RESPONSE_JSON_HINT}",${inputs.companionMode ? `\n  ${companionHint},` : ""}
   "likePreviousPicture": false,
   ${buildStateUpdateJsonHint()},
   "giftOutfit": { "descriptionText": "${GIFT_OUTFIT_DESCRIPTION_TEXT_DESCRIPTION}" },
@@ -731,6 +732,7 @@ export function buildInteractUserMessage(params: {
 
 /** A separate task, not another attempt at the full dispatcher schema. */
 export function buildDialogueCorrection(state: CharacterState, params: {
+  companionMode?: boolean;
   userMessage: string;
   localContext?: string;
   transcript: string;
@@ -748,7 +750,7 @@ export function buildDialogueCorrection(state: CharacterState, params: {
     { role: "system", content: `${context}
 
 Write only the short message you would actually say to the user in their language. This is a text-only reply. Do not claim to have sent media or performed actions. No narration, tool calls or explanations.
-Return exactly one JSON object: {"textResponse":"your spoken reply"}.${skip}` },
+${params.companionMode ? companionInstruction + "\n" : ""}Return exactly one JSON object: {"textResponse":"your spoken reply"${params.companionMode ? `,${companionHint}` : ""}}.${skip}` },
     { role: "user", content: buildInteractUserMessage({
       dialogueOnly: true,
       userMessage: params.userMessage,
@@ -786,7 +788,7 @@ export function buildProactiveSystemPrompt(
   // The schema hint block — ONLY for the classic JSON-dispatcher path.
   // Agent path uses native tool declarations + constrained decoding.
   const schemaHint = embedJsonSchemaHint
-    ? `Output ONLY a valid JSON object matching exactly this structure (no markdown wrappers).
+    ? `${inputs.companionMode ? companionInstruction + "\n" : ""}Output ONLY a valid JSON object matching exactly this structure (no markdown wrappers).
 To skip, use the EXACT field name "shouldSkipProactive" (the full camelCase name — never "skip" or any shorthand) set to true, with "skipReason" as one short sentence, and set every other field to null.
 If "shouldSkipProactive" is false, "textResponse" is required and "stateUpdate" must be provided; include "ongoingScene" only if your scene/outfit actually changed, otherwise omit it.
 Set "followUpInMins" to a realistic number of minutes when this reply leaves something pending that you will naturally message about soon: you are still mid-activity and will check back in ("almost done, two more minutes"), or you promised the user a specific check-in time they asked for. Decimals allowed (0.5 ≈ 30 seconds; the app schedules your next message at that time). Otherwise set it to null.
@@ -794,7 +796,7 @@ Set "followUpInMins" to a realistic number of minutes when this reply leaves som
   "shouldSkipProactive": false,
   "skipReason": null,
   "actionText": "(Scene descriptions, physical actions, expressions, inner feelings) ONLY. Never wrap it in parentheses ( ) or （ ） — the app displays its own.",
-  "textResponse": "Spoken dialogue ONLY.",
+  "textResponse": "Spoken dialogue ONLY.",${inputs.companionMode ? `\n  ${companionHint},` : ""}
   "stateUpdate": { "temperatureDelta": 0, "ongoingScene": { "scene": "...", "outfit": "..." } },
   "giftOutfit": { "descriptionText": "Concise description of the newly acquired outfit to add into wardrobe." },
   ${getImageSchemaParams(imageAllowed)},

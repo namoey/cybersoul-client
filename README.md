@@ -120,6 +120,12 @@ The SDK perfectly mirrors the underlying Cyber-Soul backend capabilities via typ
 - `ondemandEvent(params)`: Evaluates and triggers an on-demand event, using the LLM to intelligently decide if the character accepts the event and whether an outfit change is appropriate.
 - `consolidateCoreMemory(input)`: Uses edge LLM logic to merge recent events with the character's core memory and synchronizes the updated memory to the remote database.
 
+### Companion reactions (1.18)
+
+Set `companionMode: true` on a visible character's `interact` / `proactiveInteract` call (or `agent.run` / `agent.runProactive`). Every non-skipped reply requests `companion` in the existing JSON contract or `speak` tool, not a second inference. Read `metadata.companion` on `text-ready` or `onTextReady`, then use `response.companion` only as a fallback for that turn. It describes the character, not the user's emotions.
+
+`CompanionCue` contains `emotion` (`neutral`, `affection`, `joy`, `concern`, `curiosity`, `playful`, `shy`, `sulky`, `contemplation`, `tired`), numeric `intensity` in `[0, 1]` and a separate `baseline` (`awake` or `drowsy`, omitted by older models). Missing or invalid cues leave dialogue intact; a successful response then reports `companionIssue` without raw model output. Never infer a cue from `actionText`, persist it in history or replay it on resume.
+
 ### Validated conversation turns (1.15)
 
 `interact` and `proactiveInteract` accept a final native tool batch or a

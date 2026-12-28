@@ -1,5 +1,6 @@
 import type { DispatcherIntent, LLMChatResult, LLMToolCall } from "../types.js";
 import { isRecord } from "../utils/json.utils.js";
+import { readCompanionCue } from "../companion.js";
 import { toolCallsToIntent } from "./toolCallsToIntent.js";
 import { IMAGE_FIELDS } from "../prompts/image.js";
 import { STATE_FIELDS, USER_ANALYSIS_CATEGORIES } from "../prompts/intent.js";
@@ -132,7 +133,7 @@ export function extractIntentFromRawText(raw?: string | null): DispatcherIntent 
   const skips = calls.filter(call => call.name === "skip_turn" || call.name === "skip_proactive");
   if (skips.length) return fold(skips);
   if (parsed.textResponse != null && parsed.textResponse !== "") {
-    add("speak", { text: parsed.textResponse, actionText: parsed.actionText });
+    add("speak", { text: parsed.textResponse, actionText: parsed.actionText, companion: parsed.companion });
   }
   if (parsed.isEndTurn === true) add("end_turn", {});
   if (parsed.likePreviousPicture === true) add("like_picture", {});
@@ -144,6 +145,7 @@ export function extractIntentFromRawText(raw?: string | null): DispatcherIntent 
   if (parsed.imageParams != null) add("generate_image", parsed.imageParams);
   const intent = calls.length ? fold(calls) : { textResponse: "" };
   if (!intent) return null;
+  if (!calls.some(call => call.name === "speak")) Object.assign(intent, readCompanionCue(parsed.companion));
   if (parsed.isEndTurn === false) intent.isEndTurn ??= false;
   if (parsed.likePreviousPicture === false) intent.likePreviousPicture ??= false;
   // Classic voiceArgs may carry provider-specific parameters alongside the script.
@@ -168,6 +170,7 @@ export type TurnDecision =
 export function dialogueOnly(result: LLMChatResult): DispatcherIntent | null {
   if (result.stopReason === "length" || result.stopReason === "max_tokens") return null;
   let text: unknown;
+  let companion: unknown;
   if (result.toolCalls.length) {
     for (const call of result.toolCalls) {
       if (call.name === "update_state" || call.name === "end_turn") continue;
@@ -175,21 +178,26 @@ export function dialogueOnly(result: LLMChatResult): DispatcherIntent | null {
       const args = parseArguments(call);
       if (!args || !isDialogueText(args.text)) return null;
       text = args.text;
+      companion = args.companion;
     }
   } else {
     const parsed = envelope(result.textResponse);
     if (!parsed) return null;
+    companion = parsed.companion;
     for (const [key, value] of Object.entries(parsed)) {
-      if (value == null || value === false) continue;
+      if (value == null || value === false || key === "companion") continue;
       if (["stateUpdate", "update_state", "userAnalysis", "actionText", "isEndTurn", "end_turn", "followUpInMins"].includes(key)) continue;
       if (text !== undefined) return null;
       if (key === "textResponse") text = value;
-      else if (key === "speak" && isRecord(value) && isDialogueText(value.text)) text = value.text;
+      else if (key === "speak" && isRecord(value) && isDialogueText(value.text)) {
+        text = value.text;
+        companion = value.companion;
+      }
       else return null;
     }
   }
   if (!isDialogueText(text)) return null;
-  return { textResponse: text.trim() };
+  return { textResponse: text.trim(), ...readCompanionCue(companion) };
 }
 
 /** The recovery request cannot authorize any tool, even if the model emits one. */
@@ -200,7 +208,7 @@ export function readDialogueCorrection(raw: string, allowSkip: boolean): TurnDec
     return { kind: "skip", intent: { shouldSkipInteract: true } };
   }
   if (parsed.shouldSkipInteract !== true && isDialogueText(parsed.textResponse)) {
-    return { kind: "reply", intent: { textResponse: parsed.textResponse.trim() } };
+    return { kind: "reply", intent: { textResponse: parsed.textResponse.trim(), ...readCompanionCue(parsed.companion) } };
   }
   return { kind: "invalid" };
 }

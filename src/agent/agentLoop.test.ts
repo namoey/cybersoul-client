@@ -78,6 +78,65 @@ async function runTests() {
 
   const tests: { name: string; run: () => void | Promise<void> }[] = [
     {
+      name: "companion cues are opt-in and reach early and final results without another request",
+      run: async () => {
+        for (const tools of [false, true]) {
+          const prompts: string[] = [];
+          const cue = { emotion: "concern", intensity: .78, baseline: "drowsy" };
+          const client = new CyberSoulClient({
+            backendUrl: "https://backend.test", characterKey: "fixture",
+            llmConfig: { provider: `test-companion-${tools}`, model: "fixture", apiKey: "fixture" },
+            agentLoop: { maxIterations: 2 },
+            fetchImpl: async (url, init) => {
+              const path = new URL(String(url)).pathname;
+              if (path.endsWith("/template")) return Response.json({
+                apiUrl: "https://provider.test/chat", headersTemplate: {}, basePayload: { messages: [] },
+                responsePath: "choices.0.message.content",
+                ...(tools && { toolsPayloadTemplate: { tools: "{{tools}}" },
+                  toolCallsResponsePath: "choices.0.message.tool_calls", toolCallArgsResponsePath: "function.arguments" }),
+              });
+              if (path.endsWith("/state")) return Response.json({
+                data: { name: "Test", current_time: new Date().toISOString() },
+              });
+              if (path !== "/chat") return Response.json({ data: [] });
+              prompts.push(String(init?.body));
+              const companion = prompts.length === 3 ? { ...cue, intensity: 9 }
+                : prompts.length === 5 ? undefined : { ...cue, emotion: " Concern ", intensity: "0.78" };
+              const message = tools ? { content: "", tool_calls: [{
+                type: "function", id: "call", function: { name: "speak", arguments: JSON.stringify({ text: "Hello", companion }) },
+              }] } : { content: JSON.stringify({ textResponse: "Hello", companion }) };
+              return Response.json({ choices: [{ message }] });
+            },
+          });
+          for (const enabled of [false, true, true]) {
+            const events: unknown[] = [];
+            const reply = await client.interact({ userMessage: "hi", companionMode: enabled,
+              onTextReady: (_, __, meta) => events.push(meta?.companion) });
+            const expected = prompts.length === 2 ? cue : undefined;
+            assert.equal(reply.textResponse, "Hello");
+            assert.equal(JSON.stringify(reply.companion), JSON.stringify(expected));
+            assert.equal(reply.companionIssue, prompts.length === 3 ? "intensity" : undefined);
+            assert.equal(JSON.stringify(events), JSON.stringify([expected]));
+          }
+          assert.equal(prompts.length, 3);
+          assert.ok(!prompts[0].includes("Every non-skipped reply"));
+          assert.ok(prompts[1].includes("Every non-skipped reply"));
+          if (tools) assert.ok(prompts[1].includes('"required":["text","companion"]'));
+          const proactiveEvents: unknown[] = [];
+          const proactive = await client.proactiveInteract({ companionMode: true,
+            onTextReady: (_, __, meta) => proactiveEvents.push(meta?.companion) });
+          assert.equal(prompts.length, 4);
+          assert.ok(prompts[3].includes("Every non-skipped reply"));
+          assert.equal(JSON.stringify(proactive.companion), JSON.stringify(cue));
+          assert.equal(JSON.stringify(proactiveEvents), JSON.stringify([cue]));
+          const missing = await client.interact({ userMessage: "hi", companionMode: true });
+          assert.equal(missing.companionIssue, "missing");
+          assert.equal(missing.textResponse, "Hello");
+          assert.equal(prompts.length, 5);
+        }
+      },
+    },
+    {
       name: "plain chat retries with a minimal JSON task, preserving persona and ignoring all actions",
       run: async () => {
         const requests: string[] = [];

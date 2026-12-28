@@ -24,6 +24,7 @@
  */
 
 // Types — the contract callers branch on.
+export type { CompanionCue, CompanionIssue } from "../companion.js";
 export type {
   GenericLLMConfig,
   CyberSoulClientConfig,

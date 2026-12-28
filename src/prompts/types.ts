@@ -16,6 +16,7 @@ import {
  */
 
 export interface InteractPromptInputs {
+  companionMode?: boolean;
   state: CharacterState;
   availableOutfits: string;
   types: InteractRequestType[];
@@ -53,6 +54,7 @@ export interface InteractPromptInputs {
 }
 
 export interface ProactivePromptInputs {
+  companionMode?: boolean;
   state: CharacterState;
   availableOutfits: string;
   imageAllowed: boolean;

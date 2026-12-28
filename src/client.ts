@@ -68,6 +68,8 @@ import { HistoryCompactor } from "./agent/historyCompactor.js";
 import type { ToolContext, Tool, AgentLoopConfig } from "./agent/types.js";
 import { buildStatePatchPayload } from "./tools/stateTools.js";
 import { ToolRegistry } from "./tools/toolRegistry.js";
+import { buildSpeakTool } from "./tools/signalTools.js";
+import { companionResult } from "./companion.js";
 import {
   buildGenerateImageTool,
   buildGenerateVoiceTool,
@@ -75,7 +77,6 @@ import {
   buildTriggerEventTool,
   buildUpdateScheduleTool,
   buildUpdateStateTool,
-  speakTool,
   likePictureTool,
   endTurnTool,
   skipTurnTool,
@@ -314,6 +315,7 @@ export class CyberSoulClient {
   private buildToolContext(
     state: CharacterState,
     params: {
+      companionMode?: boolean;
       onMediaReady?: InteractParams["onMediaReady"];
       onOutfitGifted?: InteractParams["onOutfitGifted"];
     },
@@ -322,6 +324,7 @@ export class CyberSoulClient {
       api: this.api,
       state,
       params: {
+        companionMode: params.companionMode,
         onMediaReady: params.onMediaReady,
         onOutfitGifted: params.onOutfitGifted,
       },
@@ -482,9 +485,10 @@ export class CyberSoulClient {
     sink: EventStream,
     extraTools: Tool[] = [],
     state?: CharacterState,
+    companionMode = false,
   ): ToolRegistry {
     return new ToolRegistry([
-      speakTool,
+      buildSpeakTool(companionMode),
       buildUpdateStateTool(),
       buildGenerateImageTool(sink),
       buildGenerateVoiceTool(sink, state),
@@ -518,6 +522,7 @@ export class CyberSoulClient {
   ) {
     const embedJsonSchemaHint = !this.shouldUseToolCalling() || params.embedJsonSchemaHint === true;
     const systemPrompt = buildInteractSystemPrompt({
+      companionMode: params.companionMode,
       state,
       availableOutfits,
       types,
@@ -579,6 +584,7 @@ export class CyberSoulClient {
         text: resolvedTextResponse,
         actionText: parsedIntent.actionText,
         metadata: {
+          ...(parsedIntent.companion && { companion: parsedIntent.companion }),
           stateUpdate: parsedIntent.stateUpdate,
           userAnalysis: parsedIntent.userAnalysis,
           isEndTurn: parsedIntent.isEndTurn,
@@ -604,6 +610,7 @@ export class CyberSoulClient {
   ): Promise<Array<{ role: string; content: string }>> {
     const embedJsonSchemaHint = !this.shouldUseToolCalling() || params.embedJsonSchemaHint === true;
     const systemPrompt = buildProactiveSystemPrompt({
+      companionMode: params.companionMode,
       state,
       availableOutfits,
       imageAllowed,
@@ -752,7 +759,7 @@ export class CyberSoulClient {
       // streaming more than multi-step tools should leave `agentLoop`
       // unset.
       const registry = useToolCalling || useStreaming
-        ? this.buildTurnToolRegistry(sink, params.extraTools, ctx.state) : undefined;
+        ? this.buildTurnToolRegistry(sink, params.extraTools, ctx.state, params.companionMode) : undefined;
       const declarations = registry?.buildToolDeclarations().filter(tool =>
         tool.name !== "skip_proactive" &&
         (tool.name !== "skip_turn" || params.allowSkip) &&
@@ -787,6 +794,7 @@ export class CyberSoulClient {
         ));
       }
 
+      if (!params.companionMode) delete parsedIntent.companion;
       // 5. Reactive skip — short-circuit BEFORE any media / state work.
       if (params.allowSkip && parsedIntent.shouldSkipInteract) {
         return {
@@ -893,6 +901,7 @@ export class CyberSoulClient {
         status: "success",
         textResponse: resolvedTextResponse,
         actionText: decodeLiteralEscapes(parsedIntent.actionText || ""),
+        ...companionResult(params.companionMode, parsedIntent),
         // When the loop dispatched media inline, the side-effect layer
         // skipped those tools. Use the loop's captured results so the
         // final response carries the correct URLs. Fall back to the
@@ -1059,7 +1068,7 @@ export class CyberSoulClient {
       const decision = useToolCalling
         ? await harness.runProactiveDispatchWithTools(
             promptMessages,
-            this.buildTurnToolRegistry(sink, params.extraTools, ctx.state).buildToolDeclarations()
+            this.buildTurnToolRegistry(sink, params.extraTools, ctx.state, params.companionMode).buildToolDeclarations()
               .filter(tool => tool.name !== "skip_turn" &&
                 (tool.name !== "generate_image" || ctx.imageAllowed) &&
                 (tool.name !== "generate_voice" || voiceAllowed)),
@@ -1070,6 +1079,7 @@ export class CyberSoulClient {
         return { status: "skipped", reason: decision.reason };
       }
       const parsedIntent = decision.intent;
+      if (!params.companionMode) delete parsedIntent.companion;
 
       // 7. Persist state in parallel with side effects; wire callbacks.
       const persistedStatePromise = harness.startProactiveStateUpdate(
@@ -1084,6 +1094,7 @@ export class CyberSoulClient {
           text: parsedIntent.textResponse,
           actionText: parsedIntent.actionText,
           metadata: {
+            ...(parsedIntent.companion && { companion: parsedIntent.companion }),
             isEndTurn: parsedIntent.isEndTurn,
             stateUpdate: parsedIntent.stateUpdate,
             followUpInMins: normalizeFollowUpInMins(
@@ -1118,6 +1129,7 @@ export class CyberSoulClient {
         textResponse: parsedIntent.textResponse!,
         isEndTurn: parsedIntent.isEndTurn,
         actionText: parsedIntent.actionText,
+        ...companionResult(params.companionMode, parsedIntent),
         imageUrl: media?.imageUrl,
         imageMediaId: media?.imageMediaId,
         audioUrl: media?.audioUrl,

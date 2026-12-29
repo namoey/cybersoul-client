@@ -101,7 +101,8 @@ async function runTests() {
               if (path !== "/chat") return Response.json({ data: [] });
               prompts.push(String(init?.body));
               const companion = prompts.length === 3 ? { ...cue, intensity: 9 }
-                : prompts.length === 5 ? undefined : { ...cue, emotion: " Concern ", intensity: "0.78" };
+                : prompts.length === 5 ? undefined : { ...cue, emotion: " Concern ", intensity: "0.78",
+                  ...(prompts.length === 6 && { expression: { action: "hold", name: "smile", seconds: 300 } }) };
               const message = tools ? { content: "", tool_calls: [{
                 type: "function", id: "call", function: { name: "speak", arguments: JSON.stringify({ text: "Hello", companion }) },
               }] } : { content: JSON.stringify({ textResponse: "Hello", companion }) };
@@ -133,6 +134,13 @@ async function runTests() {
           assert.equal(missing.companionIssue, "missing");
           assert.equal(missing.textResponse, "Hello");
           assert.equal(prompts.length, 5);
+          const early: unknown[] = [];
+          const held = await client.interact({ userMessage: "保持微笑5分钟", companionMode: true,
+            onTextReady: (_, __, meta) => early.push(meta?.companion?.expression) });
+          assert.equal(prompts.length, 6);
+          assert.ok(prompts[5].includes("hold"));
+          assert.equal(JSON.stringify(held.companion?.expression), JSON.stringify({ action: "hold", name: "smile", seconds: 300 }));
+          assert.equal(JSON.stringify(early), JSON.stringify([held.companion?.expression]));
         }
       },
     },

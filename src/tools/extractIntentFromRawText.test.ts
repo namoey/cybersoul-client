@@ -43,6 +43,24 @@ function runTests() {
 
   const tests: { name: string; run: () => void }[] = [
     {
+      name: "explicit face requests are bounded, typed and never extracted from dialogue",
+      run: () => {
+        const read = (expression?: unknown) => extractIntentFromRawText(JSON.stringify({
+          textResponse: "保持微笑五分钟", companion: { emotion: "neutral", intensity: 0, expression },
+        }));
+        assert.equal(read()?.companion?.expression, undefined);
+        assert.deepEqual(read({ action: "hold", name: "smile" })?.companion?.expression,
+          { action: "hold", name: "smile", seconds: 300 });
+        assert.deepEqual(read({ action: "hold", name: "kiss", seconds: 3600 })?.companion?.expression,
+          { action: "hold", name: "kiss", seconds: 1800 });
+        assert.deepEqual(read({ action: "release" })?.companion?.expression, { action: "release" });
+        for (const seconds of [null, "300", 0, -2, 1.5]) {
+          assert.equal(read({ action: "hold", name: "pain", seconds })?.companionIssue, "shape");
+        }
+        assert.equal(read({ action: "show", name: "unknown" })?.companionIssue, "shape");
+      },
+    },
+    {
       name: "voice-only and recovered dialogue retain a validated cue, never extra actions",
       run: () => {
         const companion = { emotion: "shy", intensity: .75 };

@@ -120,6 +120,15 @@ The SDK perfectly mirrors the underlying Cyber-Soul backend capabilities via typ
 - `ondemandEvent(params)`: Evaluates and triggers an on-demand event, using the LLM to intelligently decide if the character accepts the event and whether an outfit change is appropriate.
 - `consolidateCoreMemory(input)`: Uses edge LLM logic to merge recent events with the character's core memory and synchronizes the updated memory to the remote database.
 
+### Voice replies (1.20)
+
+Pass `userMessageIsVoice: true` to `interact` or `agent.run` only when the
+latest user message in this turn is a voice clip. With both `AUTO` and `VOICE`
+enabled, this favors one spoken reply without requiring synthesis. Omit it
+for text, even after a voice exchange. Neither transcript markers nor past
+media enable the preference. Explicit media requests and proactive turns
+are unchanged.
+
 ### Companion reactions (1.18)
 
 Set `companionMode: true` on a visible character's `interact` / `proactiveInteract` call (or `agent.run` / `agent.runProactive`). Every non-skipped reply requests `companion` in the existing JSON contract or `speak` tool, not a second inference. Read `metadata.companion` on `text-ready` or `onTextReady`, then use `response.companion` only as a fallback for that turn. It describes the character, not the user's emotions.

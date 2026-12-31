@@ -544,6 +544,7 @@ export function buildInteractModalitiesInstruction(
   isAuto: boolean,
   requestedOthers: InteractRequestType[],
   classic = true,
+  userMessageIsVoice = false,
 ): string {
   const speak = classic ? "'textResponse' is ALWAYS REQUIRED." : "Call speak for every reply.";
   const noImage = classic ? "set 'imageParams' to null" : "do not call generate_image";
@@ -574,6 +575,10 @@ export function buildInteractModalitiesInstruction(
   }
   if (!requestedOthers.includes(InteractRequestType.VOICE)) {
     instructions.push(`- ${noVoice} ${NO_VOICE_PROMISE}`);
+  } else if (isAuto && userMessageIsVoice) {
+    instructions.push(`- The user just sent a voice message. For THIS reply only, prefer a single voice reply when you have something substantive to say, especially if the user keeps speaking or tone matters. Match their emotional cues naturally in character.
+    Respect the user's requested format first. Use text instead for a quick acknowledgement, details best read, or when speaking would be awkward. Do not mirror every clip automatically.
+    For voice, ${classic ? "include 'voiceArgs'" : "call generate_voice once alongside speak"}; for text, ${classic ? "set 'voiceArgs' to null" : "do not call generate_voice"}.`);
   } else if (isAuto) {
     instructions.push(`- ${classic ? "'voiceArgs' should be used sparingly to act like a real human. Include it" : "Call generate_voice sparingly and"} ONLY IF AT LEAST ONE of the following is true:
     1. The response is a long text that would be tedious to type out in real life.
@@ -609,6 +614,7 @@ export function buildInteractSystemPrompt(
     inputs.isAuto,
     requestedOthers,
     embedJsonSchemaHint,
+    inputs.userMessageIsVoice,
   );
 
   const skipSection = allowSkip

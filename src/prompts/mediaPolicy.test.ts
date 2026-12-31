@@ -9,6 +9,7 @@
 
 import {
   buildInteractModalitiesInstruction,
+  buildInteractSystemPrompt,
   buildProactiveSystemPrompt,
 } from "./promptBuilders.js";
 import { InteractRequestType } from "../types.js";
@@ -33,6 +34,29 @@ function runTests() {
   let failed = 0;
 
   const tests: { name: string; run: () => void }[] = [
+    {
+      name: "only a current voice message with AUTO and VOICE enabled changes the sparse policy",
+      run: () => {
+        const { AUTO, TEXT, VOICE } = InteractRequestType;
+        for (const classic of [true, false]) {
+          const inputs = {
+            state, availableOutfits: "None", types: [AUTO, TEXT, VOICE], isAuto: true,
+            requestedOthers: [VOICE], embedJsonSchemaHint: classic,
+          };
+          const voice = buildInteractSystemPrompt({ ...inputs, userMessageIsVoice: true });
+          assert.ok(voice.includes("prefer a single voice reply"));
+          assert.ok(voice.includes(classic ? "include 'voiceArgs'" : "call generate_voice once alongside speak"));
+          const text = buildInteractSystemPrompt(inputs);
+          assert.ok(!text.includes("prefer a single voice reply") && text.includes("sparingly"));
+          assert.ok(text.includes("The user explicitly requests a voice message."));
+          assert.ok(VOICE_RULE.test(buildInteractModalitiesInstruction([AUTO, TEXT], true, [], classic, true)));
+          assert.ok(
+            buildInteractModalitiesInstruction([VOICE], false, [VOICE], classic, true) ===
+            buildInteractModalitiesInstruction([VOICE], false, [VOICE], classic),
+          );
+        }
+      },
+    },
     {
       name: "proactive prompt without media forbids promising photos and voice (classic + agent)",
       run: () => {

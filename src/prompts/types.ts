@@ -17,6 +17,7 @@ import {
 
 export interface InteractPromptInputs {
   companionMode?: boolean;
+  userMessageIsVoice?: boolean;
   state: CharacterState;
   availableOutfits: string;
   types: InteractRequestType[];

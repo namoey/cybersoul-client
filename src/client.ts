@@ -523,6 +523,7 @@ export class CyberSoulClient {
     const embedJsonSchemaHint = !this.shouldUseToolCalling() || params.embedJsonSchemaHint === true;
     const systemPrompt = buildInteractSystemPrompt({
       companionMode: params.companionMode,
+      userMessageIsVoice: params.userMessageIsVoice,
       state,
       availableOutfits,
       types,

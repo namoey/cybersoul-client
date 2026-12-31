@@ -316,6 +316,8 @@ export interface InteractParams {
   /** Request an optional character reaction in this turn, without an extra model call. */
   companionMode?: boolean;
   userMessage: string;
+  /** The latest user message is actual audio. Only biases AUTO when VOICE is enabled. */
+  userMessageIsVoice?: boolean;
   localContext?: string;
   requestTypes?: InteractRequestType[];
   history?: HistoryEntry[];

@@ -935,6 +935,7 @@ export class AgentHarness {
 
     // [2] giftOutfit — same validation + capture as the legacy code.
     if (
+      !params.outfitAlreadyDelivered &&
       !skip.has("gift_outfit") &&
       parsedIntent.giftOutfit &&
       typeof parsedIntent.giftOutfit === "object" &&

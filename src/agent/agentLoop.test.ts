@@ -286,6 +286,23 @@ async function runTests() {
       },
     },
     {
+      name: "a delivered market gift cannot be added again by the dispatcher",
+      run: async () => {
+        const harness = new AgentHarness(new ScriptedLLM([]), new EventStream(), false);
+        let writes = 0;
+        const ctx = buildToolCtx({ giftOutfit: async () => ++writes });
+        for (const delivered of [true, false]) {
+          await harness.runInteractSideEffects(
+            { types: [InteractRequestType.TEXT], isAuto: false },
+            { giftOutfit: { descriptionText: "Blue coat" }, textResponse: "Thanks!" },
+            { userMessage: "A coat", outfitAlreadyDelivered: delivered },
+            "Thanks!", ctx,
+          );
+          assert.equal(writes, delivered ? 0 : 1);
+        }
+      },
+    },
+    {
       name: "proactive text and photo are generated in the same turn when media is authorized",
       run: async () => {
         let authorized = 0;

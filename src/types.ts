@@ -313,6 +313,8 @@ export interface ProactiveResponse {
 }
 
 export interface InteractParams {
+  /** The host already delivered a market gift. Refresh the wardrobe and never acquire it again. */
+  outfitAlreadyDelivered?: boolean;
   /** Request an optional character reaction in this turn, without an extra model call. */
   companionMode?: boolean;
   userMessage: string;

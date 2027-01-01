@@ -68,6 +68,10 @@ export type TurnContext = InteractContext | ProactiveContext;
 export class ContextManager {
   private cachedWardrobeStr: string | null = null;
   private cachedWardrobeTime: number = 0;
+
+  invalidateWardrobe(): void {
+    this.cachedWardrobeStr = null;
+  }
   private cachedMoments: MomentSummary[] | null = null;
   private cachedMomentsTime: number = 0;
 

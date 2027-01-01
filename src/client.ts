@@ -486,6 +486,7 @@ export class CyberSoulClient {
     extraTools: Tool[] = [],
     state?: CharacterState,
     companionMode = false,
+    outfitAlreadyDelivered = false,
   ): ToolRegistry {
     return new ToolRegistry([
       buildSpeakTool(companionMode),
@@ -494,7 +495,7 @@ export class CyberSoulClient {
       buildGenerateVoiceTool(sink, state),
       buildTriggerEventTool(),
       buildUpdateScheduleTool(),
-      buildGiftOutfitTool(sink),
+      ...(outfitAlreadyDelivered ? [] : [buildGiftOutfitTool(sink)]),
       likePictureTool,
       endTurnTool,
       skipTurnTool,
@@ -718,6 +719,7 @@ export class CyberSoulClient {
       await this.resolveCapabilities();
 
       // 1. Prepare context (state + wardrobe + normalized types).
+      if (params.outfitAlreadyDelivered) this.context.invalidateWardrobe();
       const ctx = await this.context.prepareInteract(params);
 
       // 2. Build the {system, user} prompt pair.
@@ -760,7 +762,7 @@ export class CyberSoulClient {
       // streaming more than multi-step tools should leave `agentLoop`
       // unset.
       const registry = useToolCalling || useStreaming
-        ? this.buildTurnToolRegistry(sink, params.extraTools, ctx.state, params.companionMode) : undefined;
+        ? this.buildTurnToolRegistry(sink, params.extraTools, ctx.state, params.companionMode, params.outfitAlreadyDelivered) : undefined;
       const declarations = registry?.buildToolDeclarations().filter(tool =>
         tool.name !== "skip_proactive" &&
         (tool.name !== "skip_turn" || params.allowSkip) &&

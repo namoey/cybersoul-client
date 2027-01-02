@@ -62,7 +62,7 @@ export const ONGOING_SCENE_FIELDS: Record<string, string> = {
   scene:
     "Current physical scene/activity — make it explicit when you are physically together with the user in person, and when that ends",
   outfit:
-    "Character's current overall look — how they are presenting themselves right now",
+    "Character's current overall look. Descriptive only; changing into an owned outfit requires the separate wardrobe action.",
 };
 
 // ── update_state (userAnalysis) ───────────────────────────────────

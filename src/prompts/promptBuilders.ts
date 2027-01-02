@@ -211,14 +211,11 @@ export function getOutfitAcquisitionPolicyPrompt(classic = true): string {
  * trigger_event's outfitId (outfit for a scheduled activity).
  */
 export function getWearOutfitPolicyPrompt(classic = true): string {
-  const action = classic
-    ? `Outfit change (wearOutfit): set 'wearOutfit' to { "outfitId": "ID from the Available Wardrobe list" }`
-    : "Call wear_outfit with outfitId (an exact ID from your list_wardrobe result)";
-  const idRule = classic
-    ? "Copy the outfitId EXACTLY from the Available Wardrobe list — never invent an ID."
-    : "Call list_wardrobe first when you don't know the exact ID, then wear_outfit with the exact id.";
-  return `- ${action} ONLY when the VERY LAST USER MESSAGE (or the scene itself) asks you to change into an outfit you ALREADY own RIGHT NOW (e.g. "换上那条蓝裙子", "put on the red dress", you are about to try on clothes the user mentions by name). ${idRule}
-  Do NOT use it for outfits you don't own yet (that is gift_outfit), nor for outfits tied to a future/accepted activity (that is trigger_event's outfitId). Otherwise ${classic ? "set 'wearOutfit' to null" : "do not call wear_outfit"}.`;
+  const lookup = classic ? "check the Available Wardrobe list" : "call list_wardrobe with purpose=browse";
+  const action = classic ? "include wearOutfit: { outfitId }" : "call wear_outfit({outfitId}) alongside speak";
+  return `- When asked to pick clothes, ${lookup}. Pick a real owned item and mention its name, not its ID. Choosing alone is not wearing.
+  If you put on an owned item NOW, you MUST ${classic ? "" : "first call list_wardrobe alone with purpose=wear, then "}${action} with its exact wardrobe ID. This includes choosing for yourself and following up on a previous choice. Resolve references to a prior choice from recent dialogue. Never invent an ID.
+  Never claim a change in speech, narration or ongoingScene.outfit without that action. Scene text does not change the wardrobe. If the choice is unclear, ask. Gifts and future event assignments are not immediate changes.`;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -696,7 +693,7 @@ Note: Always include "isEndTurn". If "imageParams", "voiceArgs", "triggerEvent",
   })}
 ${
   embedJsonSchemaHint
-    ? `Available Wardrobe Outfits (For event triggers):
+    ? `Available Wardrobe Outfits (for choosing, wearing and scheduling):
 ${availableOutfits}`
     : `Wardrobe: your owned outfits are NOT listed here. Call the list_wardrobe tool (alone, first) whenever you need them — before wearing an outfit, checking whether an outfit is new, or assigning one to an accepted activity.`
 }

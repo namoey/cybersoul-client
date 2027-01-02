@@ -823,6 +823,10 @@ export class CyberSoulClient {
 
       // 6. Tool context — closed over by every tool executor.
       const toolCtx = this.buildToolContext(ctx.state, params);
+      const wornOutfit = loopMedia?.wornOutfit ?? await harness.runWearOutfit(parsedIntent, toolCtx);
+      if (useStreaming && !loopConfig && wornOutfit && parsedIntent.textResponse) {
+        sink.emit({ type: "text-delta", delta: parsedIntent.textResponse });
+      }
 
       // 7. State PATCH in parallel with everything else. `onStateReady`
       //    is wired inside the harness via the EventStream.
@@ -934,7 +938,7 @@ export class CyberSoulClient {
         persistedDynamicContext,
         mediaError,
         giftedOutfit: loopMedia?.giftedOutfit ?? media.giftedOutfit,
-        wornOutfit: loopMedia?.wornOutfit ?? media.wornOutfit,
+        wornOutfit,
       };
     } catch (error: any) {
       // Typed SDK errors (insufficient points, wallet failure, auth, etc.)
@@ -1072,7 +1076,7 @@ export class CyberSoulClient {
       //    the native tool-calling path when opted in (same gate as
       //    interact — see step 4 there).
       //
-      //    Proactive decisions permit one read-only history lookup, not the
+      //    Proactive decisions permit one read-only lookup, not the
       //    reactive side-effect loop.
       const useToolCalling = this.shouldUseToolCalling();
       const toolCtx = this.buildToolContext(ctx.state, params);
@@ -1085,6 +1089,7 @@ export class CyberSoulClient {
                 (tool.name !== "generate_image" || ctx.imageAllowed) &&
                 (tool.name !== "generate_voice" || voiceAllowed)),
             recall ? args => recall.execute(args, toolCtx) : undefined,
+            () => buildListWardrobeTool(() => this.context.getWardrobeItems()).execute({}, toolCtx),
           )
         : await harness.runProactiveDispatch(promptMessages);
       if (decision.kind === "skip") {
@@ -1092,6 +1097,7 @@ export class CyberSoulClient {
       }
       const parsedIntent = decision.intent;
       if (!params.companionMode) delete parsedIntent.companion;
+      const wornOutfit = await harness.runWearOutfit(parsedIntent, toolCtx);
 
       // 7. Persist state in parallel with side effects; wire callbacks.
       const persistedStatePromise = harness.startProactiveStateUpdate(
@@ -1123,10 +1129,6 @@ export class CyberSoulClient {
         parsedIntent,
         toolCtx,
       );
-      const wearOutfitPromise = harness.runProactiveWearOutfit(
-        parsedIntent,
-        toolCtx,
-      );
       const kind = voiceAllowed && parsedIntent.voiceArgs ? "voice"
         : ctx.imageAllowed && parsedIntent.imageParams ? "image" : null;
       const media = kind && (!params.authorizeMedia || await params.authorizeMedia(kind))
@@ -1136,7 +1138,6 @@ export class CyberSoulClient {
       const persistedDynamicContext =
         (await persistedStatePromise) ?? undefined;
       const giftedOutfit = (await giftOutfitPromise) ?? undefined;
-      const wornOutfit = (await wearOutfitPromise) ?? undefined;
       const mediaError = media?.failure && kind
         ? buildMediaError(media.failure.error, [kind])
         : undefined;

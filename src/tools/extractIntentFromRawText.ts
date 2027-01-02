@@ -106,6 +106,13 @@ function fold(calls: LLMToolCall[]): DispatcherIntent | null {
   return toolCallsToIntent(calls);
 }
 
+/** Providers that serialize calls may send the wardrobe action before speak. */
+export function standaloneWear(result: LLMChatResult) {
+  if (result.stopReason === "length" || result.stopReason === "max_tokens" ||
+      result.toolCalls.length !== 1 || result.toolCalls[0].name !== "wear_outfit") return;
+  return fold(result.toolCalls)?.wearOutfit;
+}
+
 function envelope(raw?: string | null): Record<string, unknown> | null {
   if (typeof raw !== "string") return null;
   const text = raw.trim();

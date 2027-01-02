@@ -102,13 +102,13 @@ async function runTests() {
       name: "AsyncEventQueue — closeWithError(error) rejects the pending next()",
       run: async () => {
         const q = new AsyncEventQueue<string>();
-        q.closeWithError(new Error("boom"));
+        const pending = q[Symbol.asyncIterator]().next();
+        const failure = new Error("boom");
+        q.closeWithError(failure);
 
         await assert.throws(
-          async () => {
-            await q[Symbol.asyncIterator]().next();
-          },
-          (e) => (e as Error)?.message === "boom",
+          () => pending,
+          (e) => e === failure,
           "Expected the queue's iterator to reject with the close-error",
         );
       },

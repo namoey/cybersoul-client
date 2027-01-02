@@ -114,7 +114,7 @@ The SDK perfectly mirrors the underlying Cyber-Soul backend capabilities via typ
 - `generateImage(params)`: Synthesizes a new explicit image of the character outside of standard chat flow logic.
 - `generateVoice(params)`: Synthesizes explicit character audio (ElevenLabs/TTS) returning the URL and duration.
 - `giftOutfit(descriptionText)`: Provisions a new explicit outfit descriptor to the character's backend inventory.
-- `run()` and `runProactive()` emit `outfit-worn` after a successful outfit change. Match `payload.outfitId` to the character's wardrobe item ID, not the market product ID. Use `getState().active_wardrobe` on a fresh screen.
+- `run()` and `runProactive()` emit `outfit-worn` only after the server confirms the wardrobe item ID, before publishing the change or requesting a photo. Match `payload.outfitId` to the character's wardrobe ID, not the market product ID. On a fresh screen use `(await client.getState()).active_wardrobe`.
 - `bootstrapCharacter(workspaceFiles)`: Automates character profile and prompt setup directly from local markdown configuration files.
 - `generateDailyScript()`: Cron-job helper instructing the AI scheduling system to compute the next block of dynamic events and plans.
 - `interact(params)`: The primary orchestrated multi-modal dialogue endpoint processing standard human <-> agent chat requests.
@@ -149,6 +149,12 @@ Lookups run before the final decision. Submit `speak` and all related actions
 in the same batch, at most once per tool. The SDK validates the batch before
 publishing callbacks or executing built-in side effects, and stops after the
 final batch. Invalid output can get **one** correction within the loop budget.
+The interactive loop can hold a standalone `wear_outfit` call until a valid
+reply follows. A `list_wardrobe` lookup with `purpose: "browse"` only lists
+items. A `purpose: "wear"` lookup with options but no follow-up action can
+prompt one corrected decision. Neither lookup nor dialogue authorizes a write:
+only `wear_outfit` (classic: `wearOutfit`) supplies the wardrobe ID. Failed
+writes are not replayed and do not publish confirmation.
 Since 1.15.1, an ordinary reactive turn with malformed optional state can keep
 one validated speech field without running any actions. Otherwise the correction
 uses a separate text-only JSON prompt with persona, conversation and recall

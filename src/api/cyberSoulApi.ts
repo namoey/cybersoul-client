@@ -578,16 +578,13 @@ export class CyberSoulApi {
    * POST /api/v1/cyber-soul/wardrobe/:wardrobeId/wear. Changes the
    * character into an outfit she already owns — same endpoint the Web
    * portal uses. Persists across event boundaries until the schedule's
-   * next explicit outfit change. Returns the worn item (name/category
-   * for UI bubbles); the id echoes the request when the server omits it.
+   * next explicit outfit change. Only a matching receipt confirms the change.
    */
   async wearOutfit(
     wardrobeId: string,
   ): Promise<{ id: string; itemName?: string; category?: string }> {
-    const res = await this.apiFetch(
-      `/api/v1/cyber-soul/wardrobe/${encodeURIComponent(wardrobeId)}/wear`,
-      { method: "POST" },
-    );
+    const endpoint = `/api/v1/cyber-soul/wardrobe/${encodeURIComponent(wardrobeId)}/wear`;
+    const res = await this.apiFetch(endpoint, { method: "POST" });
     if (!res.ok) {
       const status = res.status;
       let detail = "";
@@ -598,16 +595,19 @@ export class CyberSoulApi {
       } catch {
         // Body already consumed or non-JSON — the status alone suffices.
       }
-      throw new Error(
+      throw new CyberSoulApiError(endpoint, "POST", status,
         `Failed to wear outfit (${status})${detail ? `: ${detail}` : ""}`,
       );
     }
     const body = (await res.json()) as {
-      data?: { id?: unknown; itemName?: unknown; category?: unknown };
+      success?: boolean; data?: { id?: unknown; itemName?: unknown; category?: unknown };
     };
-    const item = body?.data ?? {};
+    const item = body?.data;
+    if (body?.success === false || item?.id !== wardrobeId) {
+      throw new CyberSoulApiError(endpoint, "POST", res.status, "Unexpected wardrobe confirmation");
+    }
     return {
-      id: typeof item.id === "string" && item.id ? item.id : wardrobeId,
+      id: item.id,
       itemName: typeof item.itemName === "string" ? item.itemName : undefined,
       category: typeof item.category === "string" ? item.category : undefined,
     };

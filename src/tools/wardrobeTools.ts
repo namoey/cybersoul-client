@@ -108,12 +108,22 @@ export function buildGiftOutfitTool(
  */
 export function buildListWardrobeTool(
   getItems: () => Promise<WardrobeItem[]>,
-): Tool<Record<string, never>, ListWardrobeResult> {
+): Tool<{ purpose?: "browse" | "wear" }, ListWardrobeResult> {
   return {
     name: "list_wardrobe",
     description:
       "List the outfits the character currently owns, as { id, name, category } entries. Call this ALONE first whenever you need wardrobe contents: before wearing an owned outfit (wear_outfit), before deciding whether an outfit is genuinely new (gift_outfit), or before assigning an outfit to an accepted activity (trigger_event outfitId).",
-    inputSchema: { type: "object", properties: {} },
+    inputSchema: {
+      type: "object",
+      properties: {
+        purpose: {
+          type: "string",
+          enum: ["browse", "wear"],
+          description: "browse: inspect, choose or plan without changing. wear: find an outfit to put on immediately; follow with wear_outfit.",
+        },
+      },
+      required: ["purpose"],
+    },
     async execute() {
       const items = await getItems();
       return {
@@ -134,10 +144,7 @@ export function buildListWardrobeTool(
  * explicit outfit change, and subsequent image generation uses the new
  * outfit immediately.
  *
- * Unlike gift_outfit, failures are thrown: the agent loop turns tool
- * errors into JSON error results the model can react to (e.g. a wrong
- * ID lets it apologize or pick the correct one). The classic
- * side-effect layer catches and logs instead.
+ * A failed write must stop the turn before a confirmation or photo is sent.
  */
 export function buildWearOutfitTool(
   sink: AgentEventSink,
@@ -145,7 +152,7 @@ export function buildWearOutfitTool(
   return {
     name: "wear_outfit",
     description:
-      "Change into an outfit the character already owns, right now. Use ONLY with an outfitId returned by list_wardrobe. Do NOT use it for outfits not yet owned (use gift_outfit) or for planning a future activity (use trigger_event with outfitId).",
+      "Required whenever you put on an owned outfit now, including one you chose earlier. Call alongside speak with the exact ID from list_wardrobe. Do not use for a suggestion, gift or future event.",
     inputSchema: {
       type: "object",
       properties: {
@@ -162,8 +169,6 @@ export function buildWearOutfitTool(
       const result: WearOutfitResult = {};
       if (!outfitId) return result;
 
-      // Deliberately not try/caught: the loop feeds the error back to
-      // the model; the side-effect layer catches per-branch.
       const worn = await ctx.api.wearOutfit(outfitId);
       const wornOutfit: OutfitWornPayload = {
         outfitId: worn.id,

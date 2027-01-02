@@ -15,13 +15,13 @@ export function getOutfitSelectionPrompt(classic = true): string {
   const instruction = classic
     ? "When generating a triggerEvent, you MUST provide a suitable 'triggerEvent.outfitId'"
     : "When calling trigger_event, you MUST provide a suitable 'outfitId'";
-  return `${instruction} if the VERY LAST USER MESSAGE explicitly asks for an outfit change, OR if the new activity implies a context/location shift that conflicts with the current outfit (e.g., currently in SLEEPWEAR at home but going outside). Otherwise, keep it null. When changing outfits, match it to the event's activity, environment, and relationship stage (e.g., CASUAL, COSTUME, INTIMATE, SLEEPWEAR, etc.).`;
+  return `${instruction} if the user specifies an outfit for that activity or the activity conflicts with the current outfit (e.g., going outside in sleepwear). Otherwise, keep it null. This assigns clothing to the event, not to the present moment.`;
 }
 
 function eventPolicy(classic: boolean): string {
   const include = classic ? "Include 'triggerEvent'" : "Call trigger_event";
   const omit = classic ? "set 'triggerEvent' to null" : "do not call trigger_event";
-  return `- ${include} only if the VERY LAST USER MESSAGE proposes a new activity/hangout AND you accept the invitation, explicitly requests an outfit change AND you agree, or proposes romantic actions AND you agree; ignore older history. DO NOT include it if you decline or reject the proposal.
+  return `- ${include} only if the VERY LAST USER MESSAGE proposes a new activity/hangout or romantic action AND you accept; ignore older history. DO NOT include it if you decline or reject the proposal. Choosing or changing clothes by itself is NOT an event.
     REPETITION GATE (hard): Prior assistant turns that already auto-triggered an event are tagged with a [Triggered Event: ...] marker in '[CHAT HISTORY]'. If such a marker already exists for the SAME activity the VERY LAST USER MESSAGE is referring to (e.g. it is just acknowledging, hurrying, confirming, or continuing an already-accepted outing), ${omit}. Only ${classic ? "emit a NEW 'triggerEvent'" : "call trigger_event"} when the user proposes a genuinely DIFFERENT activity that has not already been triggered. Do NOT re-trigger the same event just because the conversation continues. ${getOutfitSelectionPrompt(classic)}`;
 }
 
@@ -65,7 +65,7 @@ export const EVENT_FIELDS: Record<string, EventFieldDef> = {
   outfitId: {
     type: "string",
     description:
-      "Wardrobe ID. Provide ONLY if the user explicitly requested an outfit change OR if the new activity conflicts with the current outfit context (e.g., SLEEPWEAR at home -> going outside). Otherwise, use null.",
+      "Wardrobe ID for this activity only. Provide if requested for the event or the current outfit is unsuitable. Otherwise, use null.",
   },
 };
 

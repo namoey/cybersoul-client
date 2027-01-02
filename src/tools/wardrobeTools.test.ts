@@ -162,7 +162,7 @@ async function runTests() {
       },
     },
     {
-      name: "wear_outfit — backend failure propagates (loop feeds the error back to the model)",
+      name: "wear_outfit — backend failure propagates without a confirmation",
       run: async () => {
         const tool = buildWearOutfitTool(new EventStream());
         const ctx = buildToolCtx({

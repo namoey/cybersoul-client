@@ -17,6 +17,7 @@
 
 import { AgentHarness } from "./agentHarness.js";
 import { CyberSoulClient } from "../client.js";
+import { CyberSoulAgent } from "./cyberSoulAgent.js";
 import { InteractRequestType } from "../types.js";
 import * as policy from "../proactive/policy.js";
 import { EventStream } from "./eventStream.js";
@@ -74,6 +75,48 @@ function buildToolCtx(stubApi: any = {}): any {
     state: { name: "TestChar", dynamic_context: {} },
     params: {},
   };
+}
+
+const blue = { id: "w-blue", itemName: "蓝裙", category: "CASUAL" };
+const call = (name: string, args: Record<string, unknown>) =>
+  ({ type: "function", id: name, function: { name, arguments: JSON.stringify(args) } });
+
+function wardrobeChat(script: (ReturnType<typeof call>[] | string)[], status = 200) {
+  const native = Array.isArray(script[0]);
+  const writes: string[] = [];
+  let active: typeof blue | null = null;
+  const client = new CyberSoulClient({
+    backendUrl: "https://backend.test", characterKey: "fixture",
+    llmConfig: { provider: `wardrobe-${native}`, model: "test", apiKey: "fixture" },
+    agentLoop: { maxIterations: 5 },
+    fetchImpl: async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      if (path.endsWith("/template")) return Response.json({
+        apiUrl: "https://provider.test/chat", headersTemplate: {}, basePayload: {},
+        responsePath: "choices.0.message.content",
+        ...(native && { toolsPayloadTemplate: { tools: "{{tools}}" },
+          toolCallsResponsePath: "choices.0.message.tool_calls", toolCallArgsResponsePath: "function.arguments" }),
+      });
+      if (path.endsWith("/state")) return Response.json({ data: {
+        name: "Test", current_time: new Date().toISOString(), active_wardrobe: active, dynamic_context: {},
+      } });
+      if (path.endsWith("/moments")) return Response.json({ data: [] });
+      if (path.endsWith("/wardrobe")) return Response.json({ data: [blue] });
+      if (path.endsWith("/wardrobe/w-blue/wear")) {
+        writes.push(`${init?.method} ${path}`);
+        if (status !== 200) return Response.json({ error: "No daily plan" }, { status });
+        active = blue;
+        return Response.json({ success: true, data: active });
+      }
+      if (path === "/chat" && script.length) {
+        const step = script.shift();
+        const message = Array.isArray(step) ? { content: "", tool_calls: step } : { content: step };
+        return Response.json({ choices: [{ message }] });
+      }
+      throw new Error("Unexpected request: " + path);
+    },
+  });
+  return { client, agent: new CyberSoulAgent({ client }), writes };
 }
 
 async function runTests() {
@@ -307,30 +350,76 @@ async function runTests() {
       },
     },
     {
-      name: "wear_outfit side effect fires on the classic dispatcher path and is skipped when already dispatched",
+      name: "pick then wear: repair speech alone, stage a separate wear call and confirm once before dialogue",
       run: async () => {
-        const harness = new AgentHarness(new ScriptedLLM([]), new EventStream(), false);
-        const worn: string[] = [];
-        const ctx = buildToolCtx({
-          wearOutfit: async (id: string) => { worn.push(id); return { id, itemName: "蓝裙" }; },
+        const { agent, client, writes } = wardrobeChat([
+          [call("list_wardrobe", { purpose: "browse" })], [call("speak", { text: "选好了，蓝裙" })],
+          [call("list_wardrobe", { purpose: "wear" })], [call("speak", { text: "Voilà !" })],
+          [call("wear_outfit", { outfitId: blue.id })], [call("speak", { text: "C’est fait !" })],
+        ]);
+        const choice = await client.interact({ userMessage: "选一件衣服", requestTypes: [InteractRequestType.TEXT] });
+        assert.equal(choice.textResponse, "选好了，蓝裙");
+        assert.equal(writes.length, 0);
+        const events: string[] = [];
+        for await (const event of agent.run({
+          userMessage: "那就这件吧", requestTypes: [InteractRequestType.TEXT],
+          history: [{ role: "user", content: "选一件衣服" }, { role: "assistant", content: choice.textResponse! }],
+        })) {
+          if (event.type === "outfit-worn") events.push(event.payload.outfitId);
+          if (event.type === "text-ready") events.push(event.text);
+        }
+        assert.deepEqual(events, [blue.id, "C’est fait !"]);
+        assert.deepEqual(writes, ["POST /api/v1/cyber-soul/wardrobe/w-blue/wear"]);
+        assert.equal((await client.getState()).active_wardrobe?.id, blue.id);
+      },
+    },
+    {
+      name: "classic and native turns cannot publish a successful change before the write succeeds",
+      run: async () => {
+        for (const native of [true, false]) {
+          const wear = { outfitId: blue.id };
+          const { client, writes } = wardrobeChat(native ? [
+            [call("speak", { text: "穿上了" }), call("wear_outfit", wear)],
+          ] : [
+            JSON.stringify({ textResponse: "穿上了", wearOutfit: wear }),
+          ], 500);
+          const shown: string[] = [];
+          const error = await client.interact({
+            userMessage: "穿上那条蓝裙", requestTypes: [InteractRequestType.TEXT],
+            onTextReady: text => shown.push(text), onOutfitWorn: item => shown.push(item.outfitId),
+          }).catch(err => err);
+          assert.equal(error.status, 500);
+          assert.deepEqual(shown, []);
+          assert.equal(writes.length, 1);
+        }
+      },
+    },
+    {
+      name: "dialogue alone and skipped staged changes never authorize a write",
+      run: async () => {
+        const dialogue = wardrobeChat([[call("speak", { text: "我已经穿上了！" })]]);
+        const reply = await dialogue.client.interact({ userMessage: "把穿衣服这句话读一遍" });
+        assert.equal(reply.textResponse, "我已经穿上了！");
+        assert.equal(dialogue.writes.length, 0);
+        const skipped = wardrobeChat([[call("wear_outfit", { outfitId: blue.id })], [call("skip_turn", {})]]);
+        const response = await skipped.client.interact({ userMessage: "穿上吧", allowSkip: true });
+        assert.equal(response.status, "skipped");
+        assert.equal(skipped.writes.length, 0);
+      },
+    },
+    {
+      name: "a proactive follow-up can look up the selected outfit before wearing it",
+      run: async () => {
+        const { client, writes } = wardrobeChat([
+          [call("list_wardrobe", {})],
+          [call("wear_outfit", { outfitId: blue.id }), call("speak", { text: "换好啦" })],
+        ]);
+        const response = await client.proactiveInteract({
+          history: [{ role: "assistant", content: "我选好蓝裙了，等我换一下。" }],
+          requestTypes: [InteractRequestType.TEXT],
         });
-        const intent = { wearOutfit: { outfitId: "w-blue" }, textResponse: "好呀" };
-        await harness.runInteractSideEffects(
-          { types: [InteractRequestType.TEXT], isAuto: false },
-          intent,
-          { userMessage: "换裙子" },
-          "好呀", ctx,
-        );
-        assert.deepEqual(worn, ["w-blue"]);
-        // The loop already dispatched wear_outfit inline → no double wear.
-        await harness.runInteractSideEffects(
-          { types: [InteractRequestType.TEXT], isAuto: false },
-          intent,
-          { userMessage: "换裙子" },
-          "好呀", ctx,
-          new Set(["wear_outfit"]),
-        );
-        assert.deepEqual(worn, ["w-blue"]);
+        assert.equal(response.wornOutfit?.outfitId, blue.id);
+        assert.equal(writes.length, 1);
       },
     },
     {

@@ -22,18 +22,12 @@
  *    shouldn't deadlock the consumer).
  */
 
-/**
- * Minimal iterator-result shape (avoids pulling in lib.es2015 types
- * that some React Native bundlers mishandle when transpiled).
- */
-interface AsyncQueueResult<T> {
-  value: T | undefined;
-  done: boolean;
-}
-
 export class AsyncEventQueue<T> implements AsyncIterable<T> {
   private buffer: T[] = [];
-  private pending: ((result: AsyncQueueResult<T>) => void) | null = null;
+  private pending: {
+    resolve: (result: IteratorResult<T>) => void;
+    reject: (error: unknown) => void;
+  } | null = null;
   private closed = false;
   private closeError: unknown = undefined;
 
@@ -48,7 +42,7 @@ export class AsyncEventQueue<T> implements AsyncIterable<T> {
   push(event: T): void {
     if (this.closed) return;
     if (this.pending) {
-      const resolve = this.pending;
+      const { resolve } = this.pending;
       this.pending = null;
       resolve({ value: event, done: false });
     } else {
@@ -72,27 +66,16 @@ export class AsyncEventQueue<T> implements AsyncIterable<T> {
    * `try { for await ... } catch` works.
    */
   closeWithError(error: unknown): void {
-    this.closeWithErrorImpl(error);
-  }
-
-  private closeWithErrorImpl(error: unknown): void {
     if (this.closed) return;
     this.closed = true;
     this.closeError = error;
     if (this.pending) {
-      const resolve = this.pending;
+      const { resolve, reject } = this.pending;
       this.pending = null;
       if (error === undefined) {
         resolve({ value: undefined, done: true });
       } else {
-        // Reject by throwing — the pending consumer's `next()` promise
-        // rejects with the error.
-        resolve({ value: undefined, done: true });
-        // Note: we can't actually reject a promise that we already
-        // resolved via the resolve fn. The caller's `next()` wraps this
-        // in its own promise chain where we can throw. See
-        // `[Symbol.asyncIterator]()` below.
-        throw error;
+        reject(error);
       }
     }
   }
@@ -121,8 +104,8 @@ export class AsyncEventQueue<T> implements AsyncIterable<T> {
         }
         return { value: undefined, done: true };
       }
-      return new Promise<IteratorResult<T>>((resolve) => {
-        this.pending = resolve as (result: AsyncQueueResult<T>) => void;
+      return new Promise<IteratorResult<T>>((resolve, reject) => {
+        this.pending = { resolve, reject };
       });
     };
 

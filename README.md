@@ -114,6 +114,7 @@ The SDK perfectly mirrors the underlying Cyber-Soul backend capabilities via typ
 - `generateImage(params)`: Synthesizes a new explicit image of the character outside of standard chat flow logic.
 - `generateVoice(params)`: Synthesizes explicit character audio (ElevenLabs/TTS) returning the URL and duration.
 - `giftOutfit(descriptionText)`: Provisions a new explicit outfit descriptor to the character's backend inventory.
+- `run()` and `runProactive()` emit `outfit-worn` after a successful outfit change. Match `payload.outfitId` to the character's wardrobe item ID, not the market product ID. Use `getState().active_wardrobe` on a fresh screen.
 - `bootstrapCharacter(workspaceFiles)`: Automates character profile and prompt setup directly from local markdown configuration files.
 - `generateDailyScript()`: Cron-job helper instructing the AI scheduling system to compute the next block of dynamic events and plans.
 - `interact(params)`: The primary orchestrated multi-modal dialogue endpoint processing standard human <-> agent chat requests.

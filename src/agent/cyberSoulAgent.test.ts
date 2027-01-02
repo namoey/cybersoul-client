@@ -101,6 +101,7 @@ class MockClient {
       });
     }
     if (this.interactThrow) throw this.interactThrow;
+    if (this.interactResponse.wornOutfit) params.onOutfitWorn?.(this.interactResponse.wornOutfit);
     return this.interactResponse;
   }
 
@@ -110,6 +111,7 @@ class MockClient {
       await Promise.resolve();
       params.onTextReady("hey there", undefined, {});
     }
+    if (this.interactResponse.wornOutfit) params.onOutfitWorn?.(this.interactResponse.wornOutfit);
     return {
       status: "success",
       textResponse: "hey there",
@@ -147,6 +149,21 @@ async function runTests() {
         assert.equal((events[1] as any).persisted.temperature, 65);
         assert.equal((events[2] as any).payload.url, "https://x/i.png");
         assert.equal((events[3] as any).response.status, "success");
+      },
+    },
+    {
+      name: "confirmed outfit changes stream once before completion in both turn modes",
+      run: async () => {
+        const mock = new MockClient();
+        const payload = { outfitId: "wardrobe-blue" };
+        mock.interactResponse.wornOutfit = payload;
+        const agent = new CyberSoulAgent({ client: mock as unknown as CyberSoulClient });
+        for (const turn of [agent.run({ userMessage: "Wear blue" }), agent.runProactive({})]) {
+          const events: AgentEvent[] = [];
+          for await (const event of turn) events.push(event);
+          assert.deepEqual(events.filter(event => event.type === "outfit-worn"), [{ type: "outfit-worn", payload }]);
+          assert.equal(events.at(-1)?.type, "turn-complete");
+        }
       },
     },
     {

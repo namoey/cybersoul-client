@@ -11,7 +11,7 @@
  *
  * What it does:
  *   - Translates the legacy `onTextReady` / `onMediaReady` /
- *     `onStateReady` / `onOutfitGifted` callbacks into an
+ *     `onStateReady` / `onOutfitGifted` / `onOutfitWorn` callbacks into an
  *     `AsyncIterable<AgentEvent>` the caller can `for await` over.
  *   - Emits a final `{ type: "turn-complete", response }` event
  *     carrying the full `InteractResponse` / `ProactiveResponse`.
@@ -199,7 +199,7 @@ export class CyberSoulAgent {
    *                         which settles first — both run in parallel)
    *   3. `media-ready`    — zero or more times (once per modality that
    *                         actually generated)
-   *   4. `outfit-gifted`  — zero or one time
+   *   4. `outfit-gifted` / `outfit-worn` — when a wardrobe write succeeds
    *   5. `turn-complete`  — exactly once, last, carrying the full
    *                         `InteractResponse`
    *
@@ -263,6 +263,9 @@ export class CyberSoulAgent {
       },
       onOutfitGifted: (payload) => {
         queue.push({ type: "outfit-gifted", payload });
+      },
+      onOutfitWorn: (payload) => {
+        queue.push({ type: "outfit-worn", payload });
       },
     });
 
@@ -341,6 +344,9 @@ export class CyberSoulAgent {
       },
       onOutfitGifted: (payload) => {
         queue.push({ type: "outfit-gifted", payload });
+      },
+      onOutfitWorn: (payload) => {
+        queue.push({ type: "outfit-worn", payload });
       },
     });
 

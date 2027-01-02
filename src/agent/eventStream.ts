@@ -29,6 +29,7 @@ import type {
   InteractMetadata,
   MediaReadyPayload,
   OutfitGiftedPayload,
+  OutfitWornPayload,
   PersistedDynamicContext,
 } from "../types.js";
 
@@ -47,6 +48,7 @@ export interface LegacyCallbacks {
   onStateReady?: (persisted: PersistedDynamicContext) => void;
   onMediaReady?: (payload: MediaReadyPayload) => void;
   onOutfitGifted?: (payload: OutfitGiftedPayload) => void;
+  onOutfitWorn?: (payload: OutfitWornPayload) => void;
 }
 
 export class EventStream implements AgentEventSink {
@@ -125,6 +127,19 @@ export class EventStream implements AgentEventSink {
           } catch (cbErr) {
             console.warn(
               "[CyberSoulClient] onOutfitGifted callback threw:",
+              cbErr,
+            );
+          }
+        }
+        break;
+      }
+      case "outfit-worn": {
+        if (this.legacy.onOutfitWorn) {
+          try {
+            this.legacy.onOutfitWorn(event.payload);
+          } catch (cbErr) {
+            console.warn(
+              "[CyberSoulClient] onOutfitWorn callback threw:",
               cbErr,
             );
           }

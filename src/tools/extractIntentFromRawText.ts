@@ -7,13 +7,17 @@ import { STATE_FIELDS, USER_ANALYSIS_CATEGORIES } from "../prompts/intent.js";
 
 const tools = [
   "speak", "update_state", "generate_image", "generate_voice", "trigger_event",
-  "update_schedule", "gift_outfit", "like_picture", "end_turn", "skip_turn", "skip_proactive",
+  "update_schedule", "gift_outfit", "wear_outfit", "like_picture", "end_turn", "skip_turn", "skip_proactive",
 ];
+// NOTE: list_wardrobe is deliberately NOT a turn tool — like
+// recall_chat_history it is a pure lookup: the loop executes it,
+// feeds the result back to the model and never maps it into the
+// final DispatcherIntent.
 const normalize = (name: string) => name.toLowerCase().replace(/[-_ ]/g, "");
 const aliases = new Map(tools.map(name => [normalize(name), name]));
 for (const [key, name] of Object.entries({
   like: "like_picture", image: "generate_image", voice: "generate_voice",
-  event: "trigger_event", gift: "gift_outfit", state: "update_state", end: "end_turn",
+  event: "trigger_event", gift: "gift_outfit", wear: "wear_outfit", state: "update_state", end: "end_turn",
   schedule: "update_schedule",
 })) aliases.set(key, name);
 
@@ -49,6 +53,8 @@ function validArgs(name: string, args: Record<string, unknown>): boolean {
         key !== "mode" && (Object.prototype.hasOwnProperty.call(IMAGE_FIELDS, key) || key === "prompt") && isDialogueText(value));
     case "gift_outfit":
       return isDialogueText(args.descriptionText);
+    case "wear_outfit":
+      return typeof args.outfitId === "string" && /^[A-Za-z0-9-]{6,}$/.test(args.outfitId.trim());
     case "trigger_event":
       return isDialogueText(args.eventDescription) && (!args.eventTitle || isDialogueText(args.eventTitle));
     case "update_schedule":

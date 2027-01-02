@@ -34,6 +34,10 @@ const assert = {
     if (a !== b)
       throw new Error(msg || `Assertion failed: ${JSON.stringify(a)} !== ${JSON.stringify(b)}`);
   },
+  deepEqual: (a: any, b: any, msg?: string) => {
+    if (JSON.stringify(a) !== JSON.stringify(b))
+      throw new Error(msg || `Deep assertion failed: ${JSON.stringify(a)} !== ${JSON.stringify(b)}`);
+  },
   ok: (condition: any, msg?: string) => {
     if (!condition) throw new Error(msg || "Assertion failed: expected truthy value");
   },
@@ -300,6 +304,113 @@ async function runTests() {
           );
           assert.equal(writes, delivered ? 0 : 1);
         }
+      },
+    },
+    {
+      name: "wear_outfit side effect fires on the classic dispatcher path and is skipped when already dispatched",
+      run: async () => {
+        const harness = new AgentHarness(new ScriptedLLM([]), new EventStream(), false);
+        const worn: string[] = [];
+        const ctx = buildToolCtx({
+          wearOutfit: async (id: string) => { worn.push(id); return { id, itemName: "蓝裙" }; },
+        });
+        const intent = { wearOutfit: { outfitId: "w-blue" }, textResponse: "好呀" };
+        await harness.runInteractSideEffects(
+          { types: [InteractRequestType.TEXT], isAuto: false },
+          intent,
+          { userMessage: "换裙子" },
+          "好呀", ctx,
+        );
+        assert.deepEqual(worn, ["w-blue"]);
+        // The loop already dispatched wear_outfit inline → no double wear.
+        await harness.runInteractSideEffects(
+          { types: [InteractRequestType.TEXT], isAuto: false },
+          intent,
+          { userMessage: "换裙子" },
+          "好呀", ctx,
+          new Set(["wear_outfit"]),
+        );
+        assert.deepEqual(worn, ["w-blue"]);
+      },
+    },
+    {
+      name: "agent path: wardrobe is a tool not prompt text — lookup then wear surfaces in the response and callback",
+      run: async () => {
+        const chatRequests: any[] = [];
+        const wardrobeGets: number[] = [];
+        const wearPosts: string[] = [];
+        const wornCallbacks: any[] = [];
+        let chatCall = 0;
+        const client = new CyberSoulClient({
+          backendUrl: "https://backend.test", characterKey: "fixture",
+          llmConfig: { provider: "test-wardrobe-tools", model: "test", apiKey: "fixture" },
+          fetchImpl: async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            if (path.endsWith("/template")) return Response.json({
+              apiUrl: "https://provider.test/chat", headersTemplate: {}, basePayload: {},
+              responsePath: "choices.0.message.content", toolsPayloadTemplate: { tools: "{{tools}}" },
+              toolCallsResponsePath: "choices.0.message.tool_calls", toolCallArgsResponsePath: "function.arguments",
+            });
+            if (path.endsWith("/state")) return Response.json({
+              data: { name: "Test", current_time: new Date().toISOString(), dynamic_context: { temperature: 70 } },
+            });
+            if (path.endsWith("/moments")) return Response.json({ data: [] });
+            if (path.endsWith("/wardrobe") && !path.includes("/wear")) {
+              wardrobeGets.push(1);
+              return Response.json({ data: [
+                { id: "w-blue", itemName: "蓝裙", category: "CASUAL", promptModifier: "blue dress" },
+                { id: "w-red", itemName: "红裙", category: "FORMAL", promptModifier: "red dress" },
+              ] });
+            }
+            if (/\/wardrobe\/[^/]+\/wear$/.test(path)) {
+              wearPosts.push(path);
+              return Response.json({ success: true, data: { id: "w-blue", itemName: "蓝裙", category: "CASUAL" } });
+            }
+            if (path.endsWith("/dynamic-context")) return Response.json({ status: "success", dynamicContext: { temperature: 71 } });
+            if (path === "/chat") {
+              chatCall++;
+              chatRequests.push(JSON.parse(String(init?.body)));
+              if (chatCall === 1) {
+                return Response.json({ choices: [{ message: { content: "", tool_calls: [
+                  { type: "function", id: "l1", function: { name: "list_wardrobe", arguments: "{}" } },
+                ] } }] });
+              }
+              return Response.json({ choices: [{ message: { content: "", tool_calls: [
+                { type: "function", id: "w1", function: { name: "wear_outfit", arguments: '{"outfitId":"w-blue"}' } },
+                { type: "function", id: "s1", function: { name: "speak", arguments: '{"text":"换好啦，看看～"}' } },
+              ] } }] });
+            }
+            throw new Error("unexpected " + path);
+          },
+        });
+        const reply = await client.interact({
+          userMessage: "换上那条蓝裙子给我看看",
+          requestTypes: [InteractRequestType.TEXT],
+          agentLoop: {},
+          onOutfitWorn: (payload) => { wornCallbacks.push(payload); },
+        });
+        assert.equal(reply.status, "success");
+        assert.equal(reply.textResponse, "换好啦，看看～");
+        assert.deepEqual(reply.wornOutfit, { outfitId: "w-blue", itemName: "蓝裙", category: "CASUAL" });
+        assert.deepEqual(wornCallbacks, [reply.wornOutfit]);
+        // One wear POST — the side-effect layer skipped the loop's dispatch.
+        assert.deepEqual(wearPosts, ["/api/v1/cyber-soul/wardrobe/w-blue/wear"]);
+        // ONE wardrobe GET for the whole turn: prompt-prep populates
+        // the shared ContextManager cache and the list_wardrobe tool
+        // serves from it — no fresh GET per tool call.
+        assert.equal(wardrobeGets.length, 1);
+        const systemPrompt: string = chatRequests[0].messages[0].content;
+        assert.ok(!systemPrompt.includes("Available Wardrobe Outfits"),
+          "agent-path prompt must not embed the full wardrobe list");
+        assert.ok(systemPrompt.includes("list_wardrobe"),
+          "agent-path prompt must point at the list_wardrobe tool");
+        assert.ok(chatRequests[0].tools.some((t: any) => t.function.name === "list_wardrobe"));
+        assert.ok(chatRequests[0].tools.some((t: any) => t.function.name === "wear_outfit"));
+        // Iteration 2 saw the lookup's tool result with the outfit list.
+        const secondMessages: any[] = chatRequests[1].messages;
+        const toolResult = JSON.stringify(secondMessages);
+        assert.ok(toolResult.includes("w-blue") && toolResult.includes("蓝裙"),
+          "the list_wardrobe result must be fed back to the model");
       },
     },
     {

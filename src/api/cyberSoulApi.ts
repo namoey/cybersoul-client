@@ -575,6 +575,45 @@ export class CyberSoulApi {
   }
 
   /**
+   * POST /api/v1/cyber-soul/wardrobe/:wardrobeId/wear. Changes the
+   * character into an outfit she already owns — same endpoint the Web
+   * portal uses. Persists across event boundaries until the schedule's
+   * next explicit outfit change. Returns the worn item (name/category
+   * for UI bubbles); the id echoes the request when the server omits it.
+   */
+  async wearOutfit(
+    wardrobeId: string,
+  ): Promise<{ id: string; itemName?: string; category?: string }> {
+    const res = await this.apiFetch(
+      `/api/v1/cyber-soul/wardrobe/${encodeURIComponent(wardrobeId)}/wear`,
+      { method: "POST" },
+    );
+    if (!res.ok) {
+      const status = res.status;
+      let detail = "";
+      try {
+        const body = (await res.json()) as { error?: unknown; message?: unknown };
+        detail = typeof body.error === "string" ? body.error
+          : typeof body.message === "string" ? body.message : "";
+      } catch {
+        // Body already consumed or non-JSON — the status alone suffices.
+      }
+      throw new Error(
+        `Failed to wear outfit (${status})${detail ? `: ${detail}` : ""}`,
+      );
+    }
+    const body = (await res.json()) as {
+      data?: { id?: unknown; itemName?: unknown; category?: unknown };
+    };
+    const item = body?.data ?? {};
+    return {
+      id: typeof item.id === "string" && item.id ? item.id : wardrobeId,
+      itemName: typeof item.itemName === "string" ? item.itemName : undefined,
+      category: typeof item.category === "string" ? item.category : undefined,
+    };
+  }
+
+  /**
    * POST /api/v1/cyber-soul/characters/bootstrap. Bootstraps a
    * character profile from OpenClaw workspace files.
    */

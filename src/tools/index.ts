@@ -23,8 +23,12 @@ export {
 } from "./stateTools.js";
 export type { UpdateStateResult } from "./stateTools.js";
 
-export { buildGiftOutfitTool } from "./wardrobeTools.js";
-export type { GiftOutfitResult } from "./wardrobeTools.js";
+export { buildGiftOutfitTool, buildListWardrobeTool, buildWearOutfitTool } from "./wardrobeTools.js";
+export type {
+  GiftOutfitResult,
+  ListWardrobeResult,
+  WearOutfitResult,
+} from "./wardrobeTools.js";
 
 export { buildTriggerEventTool } from "./eventTools.js";
 export type { TriggerEventResult } from "./eventTools.js";

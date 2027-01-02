@@ -26,6 +26,11 @@ export const ACTION_TEXT_JSON_HINT =
 export const GIFT_OUTFIT_DESCRIPTION_TEXT_DESCRIPTION =
   "Concise description of the newly acquired outfit to add into wardrobe.";
 
+// ── wear_outfit (outfitId) ─────────────────────────────────────────
+
+export const WEAR_OUTFIT_OUTFITID_DESCRIPTION =
+  "Exact ID of an outfit ALREADY owned (from the wardrobe list). Never invent an ID.";
+
 // ── update_state (stateUpdate fields) ─────────────────────────────
 
 export interface StateFieldHint {

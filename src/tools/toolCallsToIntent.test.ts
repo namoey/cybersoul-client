@@ -178,6 +178,25 @@ function runTests() {
       },
     },
     {
+      name: "toolCallsToIntent — wear_outfit maps to wearOutfit {outfitId}; blank IDs are dropped; list_wardrobe is lookup-only",
+      run: () => {
+        const intent = toolCallsToIntent([
+          makeToolCall("wear_outfit", { outfitId: " w-1 " }),
+        ]);
+        assert.deepEqual(intent.wearOutfit, { outfitId: "w-1" });
+        const blank = toolCallsToIntent([
+          makeToolCall("wear_outfit", { outfitId: "   " }),
+        ]);
+        assert.equal(blank.wearOutfit, undefined);
+        const lookup = toolCallsToIntent([makeToolCall("list_wardrobe", {})]);
+        assert.deepEqual(
+          Object.keys(lookup).filter((k) => k.startsWith("wear") || k === "giftOutfit"),
+          [],
+          "list_wardrobe must not produce any side-effect intent",
+        );
+      },
+    },
+    {
       name: "toolCallsToIntent — like_picture sets likePreviousPicture=true",
       run: () => {
         const intent = toolCallsToIntent([makeToolCall("like_picture", {})]);

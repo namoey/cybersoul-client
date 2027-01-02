@@ -26,6 +26,7 @@ import {
   buildTriggerEventTool,
   buildUpdateScheduleTool,
   buildUpdateStateTool,
+  buildWearOutfitTool,
   decideTurn,
   isTurnTool,
 } from "../tools/index.js";
@@ -35,6 +36,7 @@ import type {
   GiftOutfitResult,
   TriggerEventResult,
   UpdateStateResult,
+  WearOutfitResult,
 } from "../tools/index.js";
 import { isRecord } from "../utils/json.utils.js";
 import {
@@ -96,6 +98,7 @@ export interface DispatchResult {
     audioMediaId?: string;
     durationSec?: number;
     giftedOutfit?: OutfitGiftedPayload;
+    wornOutfit?: import("../types.js").OutfitWornPayload;
     /**
      * Typed failures (402 insufficient points, wallet, sensitive
      * content) from media tools the loop dispatched inline. The
@@ -122,6 +125,7 @@ export interface InteractSideEffectResult {
   audioMediaId?: string;
   durationSec?: number;
   giftedOutfit?: OutfitGiftedPayload;
+  wornOutfit?: import("../types.js").OutfitWornPayload;
   triggeredEvent?: NonNullable<DispatcherIntent["triggerEvent"]>;
   firstMediaError: CyberSoulError | null;
   affected: Array<"image" | "voice">;
@@ -421,6 +425,7 @@ export class AgentHarness {
       audioMediaId?: string;
       durationSec?: number;
       giftedOutfit?: OutfitGiftedPayload;
+      wornOutfit?: import("../types.js").OutfitWornPayload;
       failures: ToolFailure[];
     } = { failures: [] };
     let totalChars = conversation.reduce(
@@ -568,6 +573,9 @@ export class AgentHarness {
             } else if (call.name === "gift_outfit" && r) {
               const gr = r as GiftOutfitResult;
               if (gr.giftedOutfit) loopMedia.giftedOutfit = gr.giftedOutfit;
+            } else if (call.name === "wear_outfit" && r) {
+              const wr = r as WearOutfitResult;
+              if (wr.wornOutfit) loopMedia.wornOutfit = wr.wornOutfit;
             }
             // Typed-failure capture is deliberately NOT name-gated: any
             // tool that charges points (generate_image / generate_voice
@@ -881,6 +889,7 @@ export class AgentHarness {
     let audioMediaId: string | undefined = undefined;
     let durationSec: number | undefined = undefined;
     let giftedOutfit: OutfitGiftedPayload | undefined = undefined;
+    let wornOutfit: import("../types.js").OutfitWornPayload | undefined = undefined;
     let triggeredEvent: NonNullable<DispatcherIntent["triggerEvent"]> | undefined;
 
     const affected: Array<"image" | "voice"> = [];
@@ -954,6 +963,33 @@ export class AgentHarness {
       );
     }
 
+    // [2b] wearOutfit — change into an owned outfit (classic dispatcher
+    // path; the loop dispatches the tool inline and skips this branch).
+    // The tool throws on backend failure; the catch mirrors the
+    // classic-path swallow semantics so a wardrobe hiccup never
+    // aborts the turn.
+    if (
+      !skip.has("wear_outfit") &&
+      parsedIntent.wearOutfit &&
+      typeof parsedIntent.wearOutfit === "object" &&
+      typeof parsedIntent.wearOutfit.outfitId === "string" &&
+      parsedIntent.wearOutfit.outfitId.trim().length > 0
+    ) {
+      const wearOutfit = buildWearOutfitTool(this.sink);
+      const wearArgs = { outfitId: parsedIntent.wearOutfit.outfitId };
+      tasks.push(
+        this.withToolEvents("wear_outfit", wearArgs, () =>
+          wearOutfit.execute(wearArgs, toolCtx),
+        )
+          .then((r: WearOutfitResult) => {
+            if (r.wornOutfit) wornOutfit = r.wornOutfit;
+          })
+          .catch((e: unknown) => {
+            console.error("[CyberSoulClient] wearOutfit failed:", e);
+          }),
+      );
+    }
+
     // [3] image — mirrors the legacy shouldGenerateImage gate.
     // Skip if the loop already dispatched generate_image inline.
     const shouldGenerateImage =
@@ -1012,6 +1048,7 @@ export class AgentHarness {
       audioMediaId,
       durationSec,
       giftedOutfit,
+      wornOutfit,
       triggeredEvent,
       firstMediaError,
       affected,
@@ -1047,6 +1084,27 @@ export class AgentHarness {
       toolCtx,
     );
     return r.giftedOutfit;
+  }
+
+  /**
+   * Reproduce the proactive wear-outfit path (classic dispatcher).
+   * Same swallow-on-failure semantics as the interact side-effect
+   * branch: the event + response field are only populated on success.
+   */
+  async runProactiveWearOutfit(
+    parsedIntent: DispatcherIntent,
+    toolCtx: ToolContext,
+  ): Promise<import("../types.js").OutfitWornPayload | undefined> {
+    const outfitId = parsedIntent.wearOutfit?.outfitId?.trim();
+    if (!outfitId) return undefined;
+    try {
+      const wearOutfit = buildWearOutfitTool(this.sink);
+      const r = await wearOutfit.execute({ outfitId }, toolCtx);
+      return r.wornOutfit;
+    } catch (e) {
+      console.error("[CyberSoulClient] proactive wearOutfit failed:", e);
+      return undefined;
+    }
   }
 }
 

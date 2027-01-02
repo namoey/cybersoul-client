@@ -68,9 +68,12 @@ export type TurnContext = InteractContext | ProactiveContext;
 export class ContextManager {
   private cachedWardrobeStr: string | null = null;
   private cachedWardrobeTime: number = 0;
+  private cachedWardrobeItems: WardrobeItem[] | null = null;
+  private cachedWardrobeItemsTime: number = 0;
 
   invalidateWardrobe(): void {
     this.cachedWardrobeStr = null;
+    this.cachedWardrobeItems = null;
   }
   private cachedMoments: MomentSummary[] | null = null;
   private cachedMomentsTime: number = 0;
@@ -87,10 +90,37 @@ export class ContextManager {
   }
 
   /**
+   * Cached raw wardrobe items (5 minute TTL, same window as the prompt
+   * string). This is the single wardrobe read point shared by the
+   * prompt path and the `list_wardrobe` agent tool, so one turn pays
+   * at most one GET regardless of how many surfaces ask.
+   *
+   * Unlike `getWardrobePromptStr`, failures are NOT cached and DO
+   * propagate: the tool feeds errors back to the model, and a
+   * transient failure should retry on the next call. Successful
+   * fetches are cached for the TTL; `invalidateWardrobe()` clears
+   * them (e.g. after a gift lands or `outfitAlreadyDelivered`).
+   */
+  async getWardrobeItems(): Promise<WardrobeItem[]> {
+    const now = Date.now();
+    if (
+      this.cachedWardrobeItems &&
+      now - this.cachedWardrobeItemsTime <= WARDROBE_CACHE_TTL_MS
+    ) {
+      return this.cachedWardrobeItems;
+    }
+
+    const items = await this.api.getWardrobe();
+    this.cachedWardrobeItems = items;
+    this.cachedWardrobeItemsTime = now;
+    return items;
+  }
+
+  /**
    * Cached wardrobe prompt string (5 minute TTL). The raw items come
-   * from `api.getWardrobe()`; this method owns the prompt-side
-   * formatting + the cache so we don't ship a huge list on every chat
-   * turn.
+   * from `getWardrobeItems()`; this method owns the prompt-side
+   * formatting + the string cache so we don't ship a huge list on
+   * every chat turn.
    *
    * Behavior preserved verbatim from
    * `CyberSoulClient.getWardrobePromptStr`:
@@ -112,7 +142,7 @@ export class ContextManager {
 
     let availableOutfits = "None available";
     try {
-      const wardrobes = await this.api.getWardrobe();
+      const wardrobes = await this.getWardrobeItems();
       if (wardrobes.length > 0) {
         availableOutfits = wardrobes
           .map(

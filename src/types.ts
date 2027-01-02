@@ -215,6 +215,22 @@ export interface OutfitGiftedPayload {
   count?: number;
 }
 
+/**
+ * Payload delivered by [InteractParams.onOutfitWorn] /
+ * [ProactiveParams.onOutfitWorn] when the character successfully
+ * changes into an outfit she already owns during a turn (via the
+ * `wear_outfit` tool). Lets upstream consumers (e.g. cybersoul-chat)
+ * render a system message like "Changed into the blue dress".
+ */
+export interface OutfitWornPayload {
+  /** Wardrobe item ID the character changed into. */
+  outfitId: string;
+  /** Item name as reported by the backend, when known. */
+  itemName?: string;
+  /** Item category as reported by the backend, when known. */
+  category?: string;
+}
+
 export interface ProactiveParams {
   /** Request an optional character reaction in this turn, without an extra model call. */
   companionMode?: boolean;
@@ -277,6 +293,13 @@ export interface ProactiveParams {
    * "New outfit added to wardrobe" in real time.
    */
   onOutfitGifted?: (payload: OutfitGiftedPayload) => void;
+  /**
+   * Fires when the character successfully changes into an outfit she
+   * already owns during this turn (wear_outfit tool). Lets the UI
+   * render a system message like "Changed into the blue dress" in
+   * real time.
+   */
+  onOutfitWorn?: (payload: OutfitWornPayload) => void;
 }
 
 export interface ProactiveResponse {
@@ -309,6 +332,10 @@ export interface ProactiveResponse {
    * Mirrors the [ProactiveParams.onOutfitGifted] callback for consumers
    * that only read the final response. See [OutfitGiftedPayload]. */
   giftedOutfit?: OutfitGiftedPayload;
+  /** Set when the character changed into an owned outfit this turn.
+   * Mirrors the [ProactiveParams.onOutfitWorn] callback for consumers
+   * that only read the final response. See [OutfitWornPayload]. */
+  wornOutfit?: OutfitWornPayload;
   error?: string;
 }
 
@@ -430,6 +457,13 @@ export interface InteractParams {
    * "New outfit added to wardrobe" in real time.
    */
   onOutfitGifted?: (payload: OutfitGiftedPayload) => void;
+  /**
+   * Fires when the character successfully changes into an outfit she
+   * already owns during this turn (wear_outfit tool). Lets the UI
+   * render a system message like "Changed into the blue dress" in
+   * real time.
+   */
+  onOutfitWorn?: (payload: OutfitWornPayload) => void;
 }
 
 export interface OndemandEventParams {
@@ -488,6 +522,10 @@ export interface InteractResponse {
    * Mirrors the [InteractParams.onOutfitGifted] callback for consumers
    * that only read the final response. See [OutfitGiftedPayload]. */
   giftedOutfit?: OutfitGiftedPayload;
+  /** Set when the character changed into an owned outfit this turn.
+   * Mirrors the [InteractParams.onOutfitWorn] callback for consumers
+   * that only read the final response. See [OutfitWornPayload]. */
+  wornOutfit?: OutfitWornPayload;
   likePreviousPicture?: boolean;
   durationSec?: number;
   triggeredEvent?: {
@@ -558,6 +596,10 @@ export interface DispatcherIntent {
   voiceArgs?: VoiceArgs | null;
   giftOutfit?: {
     descriptionText: string;
+  } | null;
+  /** Change into an outfit the character already owns (wear_outfit tool). */
+  wearOutfit?: {
+    outfitId: string;
   } | null;
   userAnalysis?: {
     newFactsLearned: {

@@ -178,6 +178,15 @@ export function toolCallsToIntent(toolCalls: LLMToolCall[]): DispatcherIntent {
         }
         break;
       }
+      case "wear_outfit": {
+        if (typeof args.outfitId === "string" && args.outfitId.trim()) {
+          intent.wearOutfit = { outfitId: args.outfitId.trim() };
+        }
+        break;
+      }
+      case "list_wardrobe":
+        // The loop already fed the wardrobe listing to the model; no final action.
+        break;
       case "recall_chat_history":
         // The loop already fed the lookup result to the model; no final action.
         break;

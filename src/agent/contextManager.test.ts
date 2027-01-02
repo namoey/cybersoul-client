@@ -34,6 +34,14 @@ const assert = {
   ok: (condition: any, msg?: string) => {
     if (!condition) throw new Error(msg || "Assertion failed: expected truthy value");
   },
+  rejects: async (fn: () => Promise<unknown>, msg?: string) => {
+    try {
+      await fn();
+    } catch {
+      return;
+    }
+    throw new Error(msg || "Expected the promise to reject");
+  },
 };
 
 const FIXTURE_STATE: CharacterState = {
@@ -193,6 +201,66 @@ async function runTests() {
         await cm.getWardrobePromptStr();
         await cm.getWardrobePromptStr();
         assert.equal(fetchCount, 1, "wardrobe should be fetched exactly once within the TTL");
+      },
+    },
+    {
+      name: "ContextManager.getWardrobeItems — 5-minute TTL cache shared with the prompt string (one GET per window)",
+      run: async () => {
+        let fetchCount = 0;
+        const api: CyberSoulApi = {
+          getState: async () => FIXTURE_STATE,
+          getWardrobe: async () => {
+            fetchCount++;
+            return FIXTURE_WARDROBE;
+          },
+        } as unknown as CyberSoulApi;
+        const cm = new ContextManager(api);
+        const items = await cm.getWardrobeItems();
+        assert.equal(items.length, 2);
+        await cm.getWardrobeItems();
+        await cm.getWardrobePromptStr();  // prompt path reuses the raw cache
+        await cm.getWardrobeItems();
+        assert.equal(fetchCount, 1, "prompt string + tool lookups converge on a single GET");
+      },
+    },
+    {
+      name: "ContextManager.getWardrobeItems — failures propagate and are never cached (next call retries)",
+      run: async () => {
+        let calls = 0;
+        const api: CyberSoulApi = {
+          getState: async () => FIXTURE_STATE,
+          getWardrobe: async () => {
+            calls++;
+            if (calls === 1) throw new Error("wardrobe fetch failed");
+            return FIXTURE_WARDROBE;
+          },
+        } as unknown as CyberSoulApi;
+        const cm = new ContextManager(api);
+        await assert.rejects(() => cm.getWardrobeItems(), "error must reach the tool caller");
+        const items = await cm.getWardrobeItems();
+        assert.equal(items.length, 2, "failure was not cached — the retry succeeds");
+        assert.equal(calls, 2);
+      },
+    },
+    {
+      name: "ContextManager.invalidateWardrobe — clears both the raw items and the prompt string caches",
+      run: async () => {
+        let fetchCount = 0;
+        const api: CyberSoulApi = {
+          getState: async () => FIXTURE_STATE,
+          getWardrobe: async () => {
+            fetchCount++;
+            return FIXTURE_WARDROBE;
+          },
+        } as unknown as CyberSoulApi;
+        const cm = new ContextManager(api);
+        await cm.getWardrobeItems();
+        await cm.getWardrobePromptStr();
+        assert.equal(fetchCount, 1);
+        cm.invalidateWardrobe();
+        await cm.getWardrobeItems();
+        await cm.getWardrobePromptStr();
+        assert.equal(fetchCount, 2, "invalidation forces a fresh fetch for both surfaces");
       },
     },
   ];

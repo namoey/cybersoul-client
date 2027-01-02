@@ -74,9 +74,11 @@ import {
   buildGenerateImageTool,
   buildGenerateVoiceTool,
   buildGiftOutfitTool,
+  buildListWardrobeTool,
   buildTriggerEventTool,
   buildUpdateScheduleTool,
   buildUpdateStateTool,
+  buildWearOutfitTool,
   likePictureTool,
   endTurnTool,
   skipTurnTool,
@@ -318,6 +320,7 @@ export class CyberSoulClient {
       companionMode?: boolean;
       onMediaReady?: InteractParams["onMediaReady"];
       onOutfitGifted?: InteractParams["onOutfitGifted"];
+      onOutfitWorn?: InteractParams["onOutfitWorn"];
     },
   ): ToolContext {
     return {
@@ -327,6 +330,7 @@ export class CyberSoulClient {
         companionMode: params.companionMode,
         onMediaReady: params.onMediaReady,
         onOutfitGifted: params.onOutfitGifted,
+        onOutfitWorn: params.onOutfitWorn,
       },
     };
   }
@@ -342,6 +346,7 @@ export class CyberSoulClient {
     onStateReady?: InteractParams["onStateReady"];
     onMediaReady?: InteractParams["onMediaReady"];
     onOutfitGifted?: InteractParams["onOutfitGifted"];
+    onOutfitWorn?: InteractParams["onOutfitWorn"];
   }): EventStream {
     const sink = new EventStream();
     sink.attachLegacy({
@@ -350,6 +355,7 @@ export class CyberSoulClient {
       onStateReady: params.onStateReady,
       onMediaReady: params.onMediaReady,
       onOutfitGifted: params.onOutfitGifted,
+      onOutfitWorn: params.onOutfitWorn,
     });
     return sink;
   }
@@ -495,7 +501,9 @@ export class CyberSoulClient {
       buildGenerateVoiceTool(sink, state),
       buildTriggerEventTool(),
       buildUpdateScheduleTool(),
-      ...(outfitAlreadyDelivered ? [] : [buildGiftOutfitTool(sink)]),
+      buildListWardrobeTool(() => this.context.getWardrobeItems()),
+      ...(outfitAlreadyDelivered ? [] : [buildGiftOutfitTool(sink, () => this.context.invalidateWardrobe())]),
+      buildWearOutfitTool(sink),
       likePictureTool,
       endTurnTool,
       skipTurnTool,
@@ -926,6 +934,7 @@ export class CyberSoulClient {
         persistedDynamicContext,
         mediaError,
         giftedOutfit: loopMedia?.giftedOutfit ?? media.giftedOutfit,
+        wornOutfit: loopMedia?.wornOutfit ?? media.wornOutfit,
       };
     } catch (error: any) {
       // Typed SDK errors (insufficient points, wallet failure, auth, etc.)
@@ -1114,6 +1123,10 @@ export class CyberSoulClient {
         parsedIntent,
         toolCtx,
       );
+      const wearOutfitPromise = harness.runProactiveWearOutfit(
+        parsedIntent,
+        toolCtx,
+      );
       const kind = voiceAllowed && parsedIntent.voiceArgs ? "voice"
         : ctx.imageAllowed && parsedIntent.imageParams ? "image" : null;
       const media = kind && (!params.authorizeMedia || await params.authorizeMedia(kind))
@@ -1123,6 +1136,7 @@ export class CyberSoulClient {
       const persistedDynamicContext =
         (await persistedStatePromise) ?? undefined;
       const giftedOutfit = (await giftOutfitPromise) ?? undefined;
+      const wornOutfit = (await wearOutfitPromise) ?? undefined;
       const mediaError = media?.failure && kind
         ? buildMediaError(media.failure.error, [kind])
         : undefined;
@@ -1142,6 +1156,7 @@ export class CyberSoulClient {
         followUpInMins: normalizeFollowUpInMins(parsedIntent.followUpInMins),
         mediaError,
         giftedOutfit,
+        wornOutfit,
       };
     } catch (error: any) {
       // Mirror `interact()`: preserve typed SDK errors for the caller.
@@ -1291,7 +1306,10 @@ export class CyberSoulClient {
   public async giftOutfit(
     descriptionText: string,
   ): Promise<number | undefined> {
-    return this.api.giftOutfit(descriptionText);
+    const count = await this.api.giftOutfit(descriptionText);
+    // Fresh wardrobe reads on the next prompt / list_wardrobe call.
+    this.context.invalidateWardrobe();
+    return count;
   }
 
   /**

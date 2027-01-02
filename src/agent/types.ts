@@ -100,6 +100,9 @@ export interface TurnParams {
   onOutfitGifted?: (
     payload: import("../types.js").OutfitGiftedPayload,
   ) => void;
+  onOutfitWorn?: (
+    payload: import("../types.js").OutfitWornPayload,
+  ) => void;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -197,6 +200,7 @@ export type AgentEvent =
   | { type: "state-ready"; persisted: import("../types.js").PersistedDynamicContext }
   | { type: "media-ready"; payload: import("../types.js").MediaReadyPayload }
   | { type: "outfit-gifted"; payload: import("../types.js").OutfitGiftedPayload }
+  | { type: "outfit-worn"; payload: import("../types.js").OutfitWornPayload }
   // Phase 2+ events — reserved, not emitted until the harness gains
   // per-tool / per-token emission:
   | { type: "text-delta"; delta: string }
@@ -343,7 +347,7 @@ export interface PersonaConfig {
  */
 export type AgentRunParams = Omit<
   import("../types.js").InteractParams,
-  "onTextReady" | "onStateReady" | "onMediaReady" | "onOutfitGifted"
+  "onTextReady" | "onStateReady" | "onMediaReady" | "onOutfitGifted" | "onOutfitWorn"
 >;
 
 /**
@@ -353,7 +357,7 @@ export type AgentRunParams = Omit<
  */
 export type AgentProactiveParams = Omit<
   import("../types.js").ProactiveParams,
-  "onTextReady" | "onStateReady" | "onMediaReady" | "onOutfitGifted"
+  "onTextReady" | "onStateReady" | "onMediaReady" | "onOutfitGifted" | "onOutfitWorn"
 >;
 
 /**

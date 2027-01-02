@@ -368,6 +368,25 @@ function runTests() {
       },
     },
     {
+      name: "classic wearOutfit field maps to wearOutfit {outfitId} (camelCase → tool → intent)",
+      run: () => {
+        const intent = extractIntentFromRawText(JSON.stringify({
+          textResponse: "好呀，等我一下～",
+          wearOutfit: { outfitId: "w-12345" },
+          giftOutfit: null,
+        }));
+        assert.equal(intent?.textResponse, "好呀，等我一下～");
+        assert.deepEqual(intent?.wearOutfit, { outfitId: "w-12345" });
+        // Null tool slots are skipped by the envelope walker (§ contract:
+        // "null-valued tool keys are skipped"), so giftOutfit stays unset.
+        assert.equal(intent?.giftOutfit, undefined);
+        const blank = extractIntentFromRawText(JSON.stringify({
+          textResponse: "ok", wearOutfit: { outfitId: "" },
+        }));
+        assert.equal(blank?.wearOutfit, undefined, "blank outfitId must be dropped");
+      },
+    },
+    {
       name: "a skip signal never synthesizes a flat voice or image",
       run: () => {
         const intent = extractIntentFromRawText(

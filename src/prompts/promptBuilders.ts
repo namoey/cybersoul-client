@@ -24,6 +24,7 @@ import {
   TEXT_RESPONSE_JSON_HINT,
   ACTION_TEXT_JSON_HINT,
   GIFT_OUTFIT_DESCRIPTION_TEXT_DESCRIPTION,
+  WEAR_OUTFIT_OUTFITID_DESCRIPTION,
   buildStateUpdateJsonHint,
   buildUserAnalysisJsonHint,
 } from "./intent.js";
@@ -195,10 +196,29 @@ export function getOutfitAcquisitionPolicyPrompt(classic = true): string {
   const acquire = classic
     ? `Outfit acquisition (giftOutfit): set 'giftOutfit' to { "descriptionText": "short outfit description" }`
     : "Call gift_outfit with descriptionText";
-  return `- ${acquire} when a genuinely NEW outfit (one that is NOT already in the Available Wardrobe) is obtained THIS turn, triggered by EITHER:
+  const ownedCheck = classic
+    ? "the Available Wardrobe"
+    : "your wardrobe (call list_wardrobe first when unsure)";
+  return `- ${acquire} when a genuinely NEW outfit (one that is NOT already in ${ownedCheck}) is obtained THIS turn, triggered by EITHER:
     (a) USER-GIFTED: the VERY LAST USER MESSAGE expresses gift/buy/add-clothes intent for you (e.g. "I bought you a dress", "here, wear this new outfit").
-    (b) CHARACTER-ACQUIRED: the conversation or active event naturally leads YOU to acquire a new outfit you don't already own (e.g. you went shopping, received/made clothes, or the scene requires changing into a brand-new outfit that is absent from your Available Wardrobe).
-  Keep 'descriptionText' to a concise English-or-matching-language description of the single new outfit. Otherwise ${classic ? "set 'giftOutfit' to null" : "do not call gift_outfit"}. Do NOT fire it for outfits already present in the Available Wardrobe, and do NOT fire it just because you changed into an existing outfit.`;
+    (b) CHARACTER-ACQUIRED: the conversation or active event naturally leads YOU to acquire a new outfit you don't already own (e.g. you went shopping, received/made clothes, or the scene requires changing into a brand-new outfit that is absent from your wardrobe).
+  Keep 'descriptionText' to a concise English-or-matching-language description of the single new outfit. Otherwise ${classic ? "set 'giftOutfit' to null" : "do not call gift_outfit"}. Do NOT fire it for outfits you already own, and do NOT fire it just because you changed into an existing outfit (that is wear_outfit's job).`;
+}
+
+/**
+ * Policy for `wear_outfit` — changing into an outfit the character
+ * ALREADY owns right now. Distinct from gift_outfit (new outfit) and
+ * trigger_event's outfitId (outfit for a scheduled activity).
+ */
+export function getWearOutfitPolicyPrompt(classic = true): string {
+  const action = classic
+    ? `Outfit change (wearOutfit): set 'wearOutfit' to { "outfitId": "ID from the Available Wardrobe list" }`
+    : "Call wear_outfit with outfitId (an exact ID from your list_wardrobe result)";
+  const idRule = classic
+    ? "Copy the outfitId EXACTLY from the Available Wardrobe list — never invent an ID."
+    : "Call list_wardrobe first when you don't know the exact ID, then wear_outfit with the exact id.";
+  return `- ${action} ONLY when the VERY LAST USER MESSAGE (or the scene itself) asks you to change into an outfit you ALREADY own RIGHT NOW (e.g. "换上那条蓝裙子", "put on the red dress", you are about to try on clothes the user mentions by name). ${idRule}
+  Do NOT use it for outfits you don't own yet (that is gift_outfit), nor for outfits tied to a future/accepted activity (that is trigger_event's outfitId). Otherwise ${classic ? "set 'wearOutfit' to null" : "do not call wear_outfit"}.`;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -593,6 +613,7 @@ export function buildInteractModalitiesInstruction(
   instructions.push(classic ? getTriggerEventPolicyPrompt() : EVENT_TOOL_POLICY);
   instructions.push(classic ? SCHEDULE_POLICY_PROMPT : SCHEDULE_TOOL_POLICY);
   instructions.push(`      ${getOutfitAcquisitionPolicyPrompt(classic)}`);
+  instructions.push(`      ${getWearOutfitPolicyPrompt(classic)}`);
   return instructions.join("\n  ");
 }
 
@@ -647,6 +668,7 @@ When you DO skip: ${embedJsonSchemaHint ? 'set the field named EXACTLY "shouldSk
   "likePreviousPicture": false,
   ${buildStateUpdateJsonHint()},
   "giftOutfit": { "descriptionText": "${GIFT_OUTFIT_DESCRIPTION_TEXT_DESCRIPTION}" },
+  "wearOutfit": { "outfitId": "${WEAR_OUTFIT_OUTFITID_DESCRIPTION}" },
   ${buildUserAnalysisJsonHint()},
   "isEndTurn": false,
   "followUpInMins": null,
@@ -659,7 +681,7 @@ When you DO skip: ${embedJsonSchemaHint ? 'set the field named EXACTLY "shouldSk
   ${getImageSchemaParams(requestedOthers.includes(InteractRequestType.IMAGE))},
   ${getVoiceSchemaFromState(state, requestedOthers.includes(InteractRequestType.VOICE))}
 }
-Note: Always include "isEndTurn". If "imageParams", "voiceArgs", "triggerEvent", "updateSchedule", "giftOutfit", "userAnalysis", or "followUpInMins" are not needed, set them to null. "stateUpdate" cannot be null.${allowSkip ? ' To skip, use the EXACT field name "shouldSkipInteract" (never "skip" or any shorthand) set to true, with "skipReason" as one short sentence, and set EVERY other field to null (no textResponse, no stateUpdate, no media).' : ''} Return valid raw JSON only.`
+Note: Always include "isEndTurn". If "imageParams", "voiceArgs", "triggerEvent", "updateSchedule", "giftOutfit", "wearOutfit", "userAnalysis", or "followUpInMins" are not needed, set them to null. "stateUpdate" cannot be null.${allowSkip ? ' To skip, use the EXACT field name "shouldSkipInteract" (never "skip" or any shorthand) set to true, with "skipReason" as one short sentence, and set EVERY other field to null (no textResponse, no stateUpdate, no media).' : ''} Return valid raw JSON only.`
     : "";
 
   // The intro line differs between paths:
@@ -672,8 +694,12 @@ Note: Always include "isEndTurn". If "imageParams", "voiceArgs", "triggerEvent",
   return `${buildStateContextPrompt(state, {
     systemPromptFragment: inputs.systemPromptFragment,
   })}
-Available Wardrobe Outfits (For event triggers):
-${availableOutfits}
+${
+  embedJsonSchemaHint
+    ? `Available Wardrobe Outfits (For event triggers):
+${availableOutfits}`
+    : `Wardrobe: your owned outfits are NOT listed here. Call the list_wardrobe tool (alone, first) whenever you need them — before wearing an outfit, checking whether an outfit is new, or assigning one to an accepted activity.`
+}
 
 ${introLine}
 ${skipSection}
@@ -805,6 +831,7 @@ Set "followUpInMins" to a realistic number of minutes when this reply leaves som
   "textResponse": "Spoken dialogue ONLY.",${inputs.companionMode ? `\n  ${companionHint},` : ""}
   "stateUpdate": { "temperatureDelta": 0, "ongoingScene": { "scene": "...", "outfit": "..." } },
   "giftOutfit": { "descriptionText": "Concise description of the newly acquired outfit to add into wardrobe." },
+  "wearOutfit": { "outfitId": "${WEAR_OUTFIT_OUTFITID_DESCRIPTION}" },
   ${getImageSchemaParams(imageAllowed)},
   "followUpInMins": null,
   ${getVoiceSchemaFromState(state, !!voiceAllowed)}
@@ -834,8 +861,12 @@ EXCEPTION — promised follow-up: if [ADDITIONAL SCENE CONTEXT] carries a "PROMI
 
 Connect naturally to the last topic or to your current scene/event. Don't open with a generic "are you there?" filler — but questions like "why haven't you replied?" or "did I say something wrong?" ARE allowed when genuinely motivated (you reached out last and got no answer, your traits/mood would make you feel slighted or anxious, etc.) — that's real personality, not filler.
 
-Available Wardrobe Outfits:
-${availableOutfits}
+${
+  embedJsonSchemaHint
+    ? `Available Wardrobe Outfits:
+${availableOutfits}`
+    : `Wardrobe: your owned outfits are NOT listed here. Call the list_wardrobe tool (alone, first) whenever you need them — before wearing an outfit, checking whether an outfit is new, or assigning one to an accepted activity.`
+}
 
 Modalities:
   - ${embedJsonSchemaHint ? "'textResponse' is required" : "Call speak"} when you proceed.
@@ -851,6 +882,7 @@ Modalities:
     : `${embedJsonSchemaHint ? "ALWAYS set 'voiceArgs' to null." : "Do not call generate_voice."} ${NO_VOICE_PROMISE}`}
   ${voiceAllowed ? "Choose at most one medium. Text alone is normally best." : ""}
   ${getOutfitAcquisitionPolicyPrompt(embedJsonSchemaHint)}
+  ${getWearOutfitPolicyPrompt(embedJsonSchemaHint)}
 
 ${schemaHint}`;
 }

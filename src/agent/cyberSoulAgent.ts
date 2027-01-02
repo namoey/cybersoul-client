@@ -296,7 +296,8 @@ export class CyberSoulAgent {
         queue.closeWithError(error);
       });
 
-    yield* queue;
+    // Babel's async yield* helper masks a rejected next() when the delegate has no throw().
+    for await (const event of queue) yield event;
   }
 
   /**
@@ -373,6 +374,6 @@ export class CyberSoulAgent {
         queue.closeWithError(error);
       });
 
-    yield* queue;
+    for await (const event of queue) yield event;
   }
 }

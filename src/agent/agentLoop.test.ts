@@ -104,6 +104,9 @@ function wardrobeChat(script: (ReturnType<typeof call>[] | string)[], status = 2
       if (path.endsWith("/wardrobe")) return Response.json({ data: [blue] });
       if (path.endsWith("/wardrobe/w-blue/wear")) {
         writes.push(`${init?.method} ${path}`);
+        if (new Headers(init?.headers).get("Content-Type") === "application/json" && !init?.body) {
+          return Response.json({ code: "FST_ERR_CTP_EMPTY_JSON_BODY" }, { status: 400 });
+        }
         if (status !== 200) return Response.json({ error: "No daily plan" }, { status });
         active = blue;
         return Response.json({ success: true, data: active });

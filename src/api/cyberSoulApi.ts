@@ -584,7 +584,8 @@ export class CyberSoulApi {
     wardrobeId: string,
   ): Promise<{ id: string; itemName?: string; category?: string }> {
     const endpoint = `/api/v1/cyber-soul/wardrobe/${encodeURIComponent(wardrobeId)}/wear`;
-    const res = await this.apiFetch(endpoint, { method: "POST" });
+    // apiFetch advertises JSON; Fastify rejects a zero-byte JSON body.
+    const res = await this.apiFetch(endpoint, { method: "POST", body: "{}" });
     if (!res.ok) {
       const status = res.status;
       let detail = "";

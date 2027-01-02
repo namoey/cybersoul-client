@@ -65,6 +65,32 @@ async function runTests() {
 
   const tests: { name: string; run: () => void | Promise<void> }[] = [
     {
+      name: "streaming forwards the wardrobe lookup and stages a wear before the final reply",
+      run: async () => {
+        const messages: string[] = [];
+        const calls = [
+          { id: "list", name: "list_wardrobe", arguments: '{"purpose":"wear"}' },
+          { id: "wear", name: "wear_outfit", arguments: '{"outfitId":"owned-blue"}' },
+          { id: "speech", name: "speak", arguments: '{"text":"Ready"}' },
+        ];
+        const provider: BaseLLMProvider = {
+          generate: async () => "{}",
+          async *chatStream(params) {
+            messages.push(JSON.stringify(params.messages));
+            yield { type: "message-complete", reasoningContent: "test-reasoning", textResponse: "", toolCalls: [calls.shift()!] };
+          },
+        };
+        const deltas: string[] = [];
+        const sink = new EventStream().attachLegacy({ onTextDelta: text => deltas.push(text) });
+        const result = await new AgentHarness(provider, sink).runInteractDispatchStream([], [],
+          async () => ({ outfits: [{ id: "owned-blue", name: "Blue dress" }] }));
+        assert.ok(messages[1].includes("Blue dress") && messages[1].includes("test-reasoning"));
+        assert.equal(result.parsedIntent.wearOutfit?.outfitId, "owned-blue");
+        assert.equal(result.parsedIntent.textResponse, "Ready");
+        assert.equal(deltas.length, 0, "the client must confirm the write before streaming speech");
+      },
+    },
+    {
       name: "a truncated stream cannot publish a valid-looking prefix or dispatch its tools",
       run: async () => {
         const deltas: string[] = [];

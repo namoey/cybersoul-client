@@ -84,6 +84,11 @@ const call = (name: string, args: Record<string, unknown>) =>
 function wardrobeChat(script: (ReturnType<typeof call>[] | string)[], status = 200) {
   const native = Array.isArray(script[0]);
   const writes: string[] = [];
+  const prompts: string[] = [];
+  const inventory = [blue];
+  const effects: string[] = [];
+  const scenes: unknown[] = [];
+  let reads = 0;
   let active: typeof blue | null = null;
   const client = new CyberSoulClient({
     backendUrl: "https://backend.test", characterKey: "fixture",
@@ -101,7 +106,23 @@ function wardrobeChat(script: (ReturnType<typeof call>[] | string)[], status = 2
         name: "Test", current_time: new Date().toISOString(), active_wardrobe: active, dynamic_context: {},
       } });
       if (path.endsWith("/moments")) return Response.json({ data: [] });
-      if (path.endsWith("/wardrobe")) return Response.json({ data: [blue] });
+      if (path.endsWith("/wardrobe")) {
+        reads++;
+        return Response.json({ data: inventory });
+      }
+      if (path.endsWith("/gift-outfit")) {
+        inventory.push({ ...blue, id: "w-red", itemName: "红裙" });
+        return Response.json({ status: "success", count: 1 });
+      }
+      if (path.endsWith("/dynamic-context")) {
+        effects.push("scene");
+        scenes.push(JSON.parse(String(init?.body)).ongoingScene);
+        return Response.json({ status: "success", dynamicContext: {} });
+      }
+      if (path.endsWith("/image/generate")) {
+        effects.push("photo");
+        return Response.json({ image_url: "https://example.test/photo" });
+      }
       if (path.endsWith("/wardrobe/w-blue/wear")) {
         writes.push(`${init?.method} ${path}`);
         if (new Headers(init?.headers).get("Content-Type") === "application/json" && !init?.body) {
@@ -109,9 +130,11 @@ function wardrobeChat(script: (ReturnType<typeof call>[] | string)[], status = 2
         }
         if (status !== 200) return Response.json({ error: "No daily plan" }, { status });
         active = blue;
+        effects.push("wear");
         return Response.json({ success: true, data: active });
       }
       if (path === "/chat" && script.length) {
+        prompts.push(String(init?.body));
         const step = script.shift();
         const message = Array.isArray(step) ? { content: "", tool_calls: step } : { content: step };
         return Response.json({ choices: [{ message }] });
@@ -119,7 +142,7 @@ function wardrobeChat(script: (ReturnType<typeof call>[] | string)[], status = 2
       throw new Error("Unexpected request: " + path);
     },
   });
-  return { client, agent: new CyberSoulAgent({ client }), writes };
+  return { client, agent: new CyberSoulAgent({ client }), writes, prompts, effects, scenes, reads: () => reads };
 }
 
 async function runTests() {
@@ -377,6 +400,78 @@ async function runTests() {
       },
     },
     {
+      name: "wardrobe recommendation recovers an invalid final batch without silently wearing a staged choice",
+      run: async () => {
+        for (const first of [call("list_wardrobe", { purpose: "wear" }), call("wear_outfit", { outfitId: blue.id })]) {
+          const { client, writes, prompts } = wardrobeChat([
+            [first],
+            [call("wear_outfit", { outfitId: blue.id }), call("speak", { text: "rejected-turn" }),
+              call("update_state", { stateUpdate: { temperatureDelta: "invalid" } })],
+            [call("speak", { text: "我选蓝裙，你觉得呢？" })],
+          ]);
+          const shown: string[] = [];
+          const reply = await client.interact({
+            userMessage: "穿哪个呀", replyFormat: "chat-burst",
+            requestTypes: [InteractRequestType.AUTO, InteractRequestType.TEXT, InteractRequestType.IMAGE, InteractRequestType.VOICE],
+            onTextReady: text => shown.push(text),
+          });
+          assert.deepEqual(shown, ["我选蓝裙，你觉得呢？"]);
+          assert.equal(reply.wornOutfit, undefined);
+          assert.equal(writes.length, 0);
+          assert.equal(prompts.length, 3);
+          assert.ok(!prompts[2].includes("rejected-turn"));
+          if (first.function.name === "list_wardrobe") assert.ok(prompts[2].includes(blue.itemName));
+        }
+      },
+    },
+    {
+      name: "wardrobe correction accepts one explicit wear and rejects repeated malformed replies without writes",
+      run: async () => {
+        const list = call("list_wardrobe", { purpose: "wear" });
+        const invalid = call("wear_outfit", { outfitId: "" });
+        const repaired = wardrobeChat([[list], [invalid], [
+          call("wear_outfit", { outfitId: blue.id }), call("speak", { text: "换好啦" }),
+        ]]);
+        const reply = await repaired.client.interact({ userMessage: "穿上吧" });
+        assert.equal(reply.wornOutfit?.outfitId, blue.id);
+        assert.equal(repaired.writes.length, 1);
+
+        const failed = wardrobeChat([[list], [invalid], [invalid], [call("speak", { text: "extra retry" })]]);
+        const error = await failed.client.interact({ userMessage: "穿上吧" }).catch(err => err);
+        assert.ok(error instanceof CyberSoulInvalidOutputError);
+        assert.equal(failed.prompts.length, 3);
+        assert.equal(failed.writes.length, 0);
+      },
+    },
+    {
+      name: "browse-only dialogue recovery retains wardrobe choices without exposing the rejected reply",
+      run: async () => {
+        const { client, writes, prompts } = wardrobeChat([
+          [call("list_wardrobe", { purpose: "browse" })], "invalid-raw",
+          JSON.stringify({ textResponse: "我选蓝裙。" }),
+        ]);
+        const reply = await client.interact({ userMessage: "穿哪个呀", requestTypes: [InteractRequestType.TEXT] });
+        assert.equal(reply.textResponse, "我选蓝裙。");
+        assert.ok(prompts[2].includes(blue.itemName));
+        assert.ok(!prompts[2].includes("invalid-raw"));
+        assert.equal(writes.length, 0);
+      },
+    },
+    {
+      name: "a classic wear with no dialogue retries the full decision before committing",
+      run: async () => {
+        const wearOutfit = { outfitId: blue.id };
+        const { client, writes, prompts } = wardrobeChat([
+          JSON.stringify({ wearOutfit }),
+          JSON.stringify({ textResponse: "Ready", wearOutfit }),
+        ]);
+        const reply = await client.interact({ userMessage: "Wear it" });
+        assert.equal(reply.wornOutfit?.outfitId, blue.id);
+        assert.equal(writes.length, 1);
+        assert.ok(prompts[1].includes(blue.id));
+      },
+    },
+    {
       name: "classic and native turns cannot publish a successful change before the write succeeds",
       run: async () => {
         for (const native of [true, false]) {
@@ -404,25 +499,75 @@ async function runTests() {
         const reply = await dialogue.client.interact({ userMessage: "把穿衣服这句话读一遍" });
         assert.equal(reply.textResponse, "我已经穿上了！");
         assert.equal(dialogue.writes.length, 0);
-        const skipped = wardrobeChat([[call("wear_outfit", { outfitId: blue.id })], [call("skip_turn", {})]]);
+        assert.equal(dialogue.reads(), 0);
+        const skipped = wardrobeChat([[
+          call("wear_outfit", { outfitId: blue.id }), call("update_state", { stateUpdate: { temperatureDelta: 1 } }),
+        ], [call("skip_turn", {})]]);
         const response = await skipped.client.interact({ userMessage: "穿上吧", allowSkip: true });
         assert.equal(response.status, "skipped");
         assert.equal(skipped.writes.length, 0);
+        assert.equal(skipped.effects.length, 0);
       },
     },
     {
-      name: "a proactive follow-up can look up the selected outfit before wearing it",
+      name: "reactive, non-loop and proactive split turns commit wear before the scene and authorized photo",
       run: async () => {
-        const { client, writes } = wardrobeChat([
-          [call("list_wardrobe", {})],
-          [call("wear_outfit", { outfitId: blue.id }), call("speak", { text: "换好啦" })],
+        for (const mode of ["reactive", "non-loop", "proactive"]) {
+          const { client, writes, effects, scenes, prompts } = wardrobeChat([
+            [call("list_wardrobe", { purpose: "browse" })],
+            [call("wear_outfit", { outfitId: blue.id }), call("update_state", {
+              stateUpdate: { ongoingScene: { scene: "home", outfit: "old" } },
+            })],
+            [call("speak", { text: "换好啦" }), call("generate_image", { scene: "home", outfit: "auto" })],
+          ]);
+          const params = { requestTypes: [InteractRequestType.AUTO, InteractRequestType.TEXT, InteractRequestType.IMAGE] };
+          const response = mode === "proactive"
+            ? await client.proactiveInteract({ ...params, authorizeMedia: async () => { effects.push("authorize"); return true; } })
+            : await client.interact({ ...params, userMessage: "换好让我看看", agentLoop: mode === "non-loop" ? null : {} });
+          assert.equal(response.wornOutfit?.outfitId, blue.id);
+          assert.equal(writes.length, 1);
+          assert.equal(effects[0], "wear");
+          assert.equal(effects.filter(action => action === "photo").length, 1);
+          if (mode === "proactive") assert.ok(effects.indexOf("authorize") > 0 && effects.indexOf("authorize") < effects.indexOf("photo"));
+          assert.deepEqual(scenes, [{ scene: "home", outfit: blue.itemName }]);
+          assert.ok(prompts[1].includes(blue.id));
+        }
+      },
+    },
+    {
+      name: "proactive missing-action repair does not replay a lookup or bypass a media veto",
+      run: async () => {
+        const { client, effects, reads } = wardrobeChat([
+          [call("list_wardrobe", { purpose: "wear" })], [call("speak", { text: "premature" })],
+          [call("wear_outfit", { outfitId: blue.id })],
+          [call("speak", { text: "confirmed" }), call("generate_image", { scene: "cafe" })],
         ]);
         const response = await client.proactiveInteract({
-          history: [{ role: "assistant", content: "我选好蓝裙了，等我换一下。" }],
-          requestTypes: [InteractRequestType.TEXT],
+          requestTypes: [InteractRequestType.AUTO, InteractRequestType.TEXT, InteractRequestType.IMAGE],
+          authorizeMedia: async () => false,
         });
-        assert.equal(response.wornOutfit?.outfitId, blue.id);
-        assert.equal(writes.length, 1);
+        assert.equal(response.textResponse, "confirmed");
+        assert.deepEqual(effects, ["wear"]);
+        assert.equal(reads(), 1);
+      },
+    },
+    {
+      name: "classic, proactive and native gift confirmations all invalidate the shared wardrobe cache",
+      run: async () => {
+        for (const mode of ["classic", "proactive", "native"]) {
+          const gift = { descriptionText: "red dress" };
+          const browse = call("list_wardrobe", { purpose: "browse" });
+          const speak = call("speak", { text: "ok" });
+          const { client, prompts, reads } = wardrobeChat(mode === "classic" ? [
+            JSON.stringify({ textResponse: "ok", giftOutfit: gift }), JSON.stringify({ textResponse: "ok" }),
+          ] : [[browse], [call("gift_outfit", gift), speak], [browse], [speak]]);
+          const request = { userMessage: "test", requestTypes: [InteractRequestType.TEXT] };
+          const first = mode === "proactive" ? await client.proactiveInteract({}) : await client.interact(request);
+          assert.equal(first.giftedOutfit?.count, 1);
+          await client.interact(request);
+          assert.equal(reads(), 2);
+          assert.ok(prompts.at(-1)?.includes("w-red"), mode);
+        }
       },
     },
     {
@@ -487,9 +632,7 @@ async function runTests() {
         assert.deepEqual(wornCallbacks, [reply.wornOutfit]);
         // One wear POST — the side-effect layer skipped the loop's dispatch.
         assert.deepEqual(wearPosts, ["/api/v1/cyber-soul/wardrobe/w-blue/wear"]);
-        // ONE wardrobe GET for the whole turn: prompt-prep populates
-        // the shared ContextManager cache and the list_wardrobe tool
-        // serves from it — no fresh GET per tool call.
+        // Only list_wardrobe reads the inventory in tool mode.
         assert.equal(wardrobeGets.length, 1);
         const systemPrompt: string = chatRequests[0].messages[0].content;
         assert.ok(!systemPrompt.includes("Available Wardrobe Outfits"),

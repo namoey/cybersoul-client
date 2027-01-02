@@ -149,12 +149,24 @@ Lookups run before the final decision. Submit `speak` and all related actions
 in the same batch, at most once per tool. The SDK validates the batch before
 publishing callbacks or executing built-in side effects, and stops after the
 final batch. Invalid output can get **one** correction within the loop budget.
-The interactive loop can hold a standalone `wear_outfit` call until a valid
-reply follows. A `list_wardrobe` lookup with `purpose: "browse"` only lists
-items. A `purpose: "wear"` lookup with options but no follow-up action can
-prompt one corrected decision. Neither lookup nor dialogue authorizes a write:
+Reactive, proactive and streaming turns can stage `wear_outfit` alone or
+with `update_state` until a valid reply follows. Non-looping native turns
+allow one read-only lookup; proactive media still requires host authorization.
+A `list_wardrobe` lookup with `purpose: "browse"` only lists
+items, including when asked for a recommendation. A `purpose: "wear"` lookup
+with options but no follow-up action, or an invalid reply during a change,
+can prompt one corrected decision using the existing lookup. Rejected batches
+cancel staged changes; a corrected reply must explicitly request any change.
+Neither lookup nor dialogue authorizes a write:
 only `wear_outfit` (classic: `wearOutfit`) supplies the wardrobe ID. Failed
 writes are not replayed and do not publish confirmation.
+
+Native wardrobe lookups are lazy. Successful reads (including an empty
+inventory) share a five-minute cache with the classic prompt. Errors are
+not cached. A confirmed gift with a positive count or `outfitAlreadyDelivered`
+invalidates the cache before subsequent reads. A failed or empty extraction
+does not emit `outfit-gifted`.
+
 Since 1.15.1, an ordinary reactive turn with malformed optional state can keep
 one validated speech field without running any actions. Otherwise the correction
 uses a separate text-only JSON prompt with persona, conversation and recall

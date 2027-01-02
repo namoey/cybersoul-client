@@ -260,23 +260,23 @@ export class CyberSoulApi {
     return json.data as CharacterState;
   }
 
-  /**
-   * GET /api/v1/cyber-soul/wardrobe. Returns the raw wardrobe items;
-   * the caller is responsible for any caching / formatting. Resolves
-   * to an empty array when the backend returns no items or a non-2xx
-   * (failures are swallowed because wardrobe is best-effort context
-   * for prompt assembly — a missing list must not abort a chat turn).
-   */
+  /** Only a successful response with an empty data array means an empty wardrobe. */
   async getWardrobe(): Promise<WardrobeItem[]> {
-    const wardrobeRes = await this.apiFetch("/api/v1/cyber-soul/wardrobe");
-    if (!wardrobeRes.ok) return [];
-    let payload: any = {};
+    const endpoint = "/api/v1/cyber-soul/wardrobe";
+    const res = await this.apiFetch(endpoint);
+    if (!res.ok) throw new CyberSoulApiError(endpoint, "GET", res.status, `Wardrobe unavailable (${res.status})`);
+    let payload: { success?: boolean; data?: WardrobeItem[] };
     try {
-      payload = await wardrobeRes.json();
-    } catch (e) {
-      return [];
+      payload = await res.json();
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      throw new CyberSoulApiError(endpoint, "GET", res.status, "Invalid wardrobe JSON");
     }
-    return Array.isArray(payload?.data) ? (payload.data as WardrobeItem[]) : [];
+    if (!Array.isArray(payload?.data) || payload.success === false ||
+        payload.data.some(item => typeof item?.id !== "string" || !item.id.trim() || typeof item.itemName !== "string")) {
+      throw new CyberSoulApiError(endpoint, "GET", res.status, "Invalid wardrobe response");
+    }
+    return payload.data;
   }
 
   /* -------------------------------------------------------------------- */
@@ -547,31 +547,19 @@ export class CyberSoulApi {
    * POST /api/v1/cyber-soul/characters/gift-outfit. Adds a new outfit
    * (or several — the backend may expand a single description into
    * multiple items) to the wardrobe inventory. Returns the number of
-   * items created, or `undefined` when the server didn't report a
-   * count (never fabricated).
+   * items the server confirmed creating.
    */
   async giftOutfit(
     descriptionText: string,
-  ): Promise<number | undefined> {
-    const res = await this.apiFetch(
-      "/api/v1/cyber-soul/characters/gift-outfit",
-      {
-        method: "POST",
-        body: JSON.stringify({ text: descriptionText }),
-      },
-    );
-    if (!res.ok) throw new Error("Failed to gift outfit");
-    try {
-      const body = (await res.json()) as { count?: unknown };
-      return typeof body.count === "number" && Number.isFinite(body.count)
-        ? body.count
-        : undefined;
-    } catch {
-      // The gift already succeeded server-side (res.ok); a missing/
-      // unparseable count is non-fatal — report "unknown" rather than
-      // fabricating a number.
-      return undefined;
+  ): Promise<number> {
+    const endpoint = "/api/v1/cyber-soul/characters/gift-outfit";
+    const res = await this.apiFetch(endpoint, { method: "POST", body: JSON.stringify({ text: descriptionText }) });
+    if (!res.ok) throw new CyberSoulApiError(endpoint, "POST", res.status, "Failed to gift outfit");
+    const body = (await res.json()) as { status?: string; count?: number };
+    if (body?.status !== "success" || typeof body.count !== "number" || !Number.isSafeInteger(body.count) || body.count < 1) {
+      throw new CyberSoulApiError(endpoint, "POST", res.status, "No confirmed wardrobe addition");
     }
+    return body.count;
   }
 
   /**

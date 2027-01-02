@@ -354,7 +354,10 @@ export class CyberSoulClient {
       onTextDelta: params.onTextDelta,
       onStateReady: params.onStateReady,
       onMediaReady: params.onMediaReady,
-      onOutfitGifted: params.onOutfitGifted,
+      onOutfitGifted: payload => {
+        this.context.invalidateWardrobe();
+        params.onOutfitGifted?.(payload);
+      },
       onOutfitWorn: params.onOutfitWorn,
     });
     return sink;
@@ -502,7 +505,7 @@ export class CyberSoulClient {
       buildTriggerEventTool(),
       buildUpdateScheduleTool(),
       buildListWardrobeTool(() => this.context.getWardrobeItems()),
-      ...(outfitAlreadyDelivered ? [] : [buildGiftOutfitTool(sink, () => this.context.invalidateWardrobe())]),
+      ...(outfitAlreadyDelivered ? [] : [buildGiftOutfitTool(sink)]),
       buildWearOutfitTool(sink),
       likePictureTool,
       endTurnTool,
@@ -728,7 +731,7 @@ export class CyberSoulClient {
 
       // 1. Prepare context (state + wardrobe + normalized types).
       if (params.outfitAlreadyDelivered) this.context.invalidateWardrobe();
-      const ctx = await this.context.prepareInteract(params);
+      const ctx = await this.context.prepareInteract(params, !this.shouldUseToolCalling() || params.embedJsonSchemaHint === true);
 
       // 2. Build the {system, user} prompt pair.
       const { promptMessages, dialogueCorrection } = await this.buildInteractPromptMessages(
@@ -747,6 +750,8 @@ export class CyberSoulClient {
       const useStreaming = this.shouldUseStreaming();
       const useToolCalling = this.shouldUseToolCalling();
       const loopConfig = this.resolveAgentLoopConfig(params.agentLoop);
+      const toolCtx = this.buildToolContext(ctx.state, params);
+      const listWardrobe = () => buildListWardrobeTool(() => this.context.getWardrobeItems()).execute({}, toolCtx);
       let parsedIntent: DispatcherIntent;
       let loopDispatchedTools: Set<string> | undefined;
       let loopMedia: DispatchResult["loopMedia"];
@@ -756,19 +761,8 @@ export class CyberSoulClient {
       //   3. Tool-calling (single-shot)  → runInteractDispatchWithTools
       //   4. JSON-dispatcher (default)   → runInteractDispatch
       //
-      // The LOOP now wins over streaming. Why: streaming is single-pass
-      // (it consumes one stream and folds tool calls, but cannot execute
-      // a tool and feed its result back to the model). Any `extraTools`
-      // the host registered that the model is expected to call and then
-      // react to — notably `recall_chat_history` — would be declared
-      // but never actually fire on the streaming path. The loop is the
-      // only dispatch that honors multi-step tool use, so when the
-      // caller has opted into it (`agentLoop` set) AND tool-calling is
-      // active, the loop takes priority. The trade-off is that loop
-      // turns do NOT stream text deltas to the UI (the loop uses
-      // non-streaming `chat()` per iteration). Callers who want
-      // streaming more than multi-step tools should leave `agentLoop`
-      // unset.
+      // The full loop supports host tools and takes priority over streaming.
+      // Other native modes can still look up the wardrobe and stage changes.
       const registry = useToolCalling || useStreaming
         ? this.buildTurnToolRegistry(sink, params.extraTools, ctx.state, params.companionMode, params.outfitAlreadyDelivered) : undefined;
       const declarations = registry?.buildToolDeclarations().filter(tool =>
@@ -777,7 +771,6 @@ export class CyberSoulClient {
         (tool.name !== "generate_image" || ctx.types.includes(InteractRequestType.IMAGE)) &&
         (tool.name !== "generate_voice" || ctx.types.includes(InteractRequestType.VOICE))) ?? [];
       if (useToolCalling && loopConfig && registry) {
-        const toolCtx = this.buildToolContext(ctx.state, params);
         // Phase 3.3 — multi-step agent loop. The loop dispatches
         // side-effect tools inline (image, voice, etc.) and tracks
         // which ones ran so the side-effect layer skips them.
@@ -793,11 +786,13 @@ export class CyberSoulClient {
         ({ parsedIntent } = await harness.runInteractDispatchStream(
           promptMessages,
           declarations,
+          listWardrobe,
         ));
       } else if (useToolCalling) {
         ({ parsedIntent } = await harness.runInteractDispatchWithTools(
           promptMessages,
           declarations,
+          listWardrobe,
         ));
       } else {
         ({ parsedIntent } = await harness.runInteractDispatch(
@@ -822,8 +817,7 @@ export class CyberSoulClient {
       }
 
       // 6. Tool context — closed over by every tool executor.
-      const toolCtx = this.buildToolContext(ctx.state, params);
-      const wornOutfit = loopMedia?.wornOutfit ?? await harness.runWearOutfit(parsedIntent, toolCtx);
+      const wornOutfit = await harness.runWearOutfit(parsedIntent, toolCtx);
       if (useStreaming && !loopConfig && wornOutfit && parsedIntent.textResponse) {
         sink.emit({ type: "text-delta", delta: parsedIntent.textResponse });
       }
@@ -1055,7 +1049,7 @@ export class CyberSoulClient {
       await this.resolveCapabilities();
 
       // 2. Prepare context (state + wardrobe + modality gates).
-      const ctx = await this.context.prepareProactive(params);
+      const ctx = await this.context.prepareProactive(params, !this.shouldUseToolCalling() || params.embedJsonSchemaHint === true);
 
       // 3. Build the LLM prompt.
       const voiceAllowed = params.allowVoice === true && ctx.types.includes(InteractRequestType.VOICE);
@@ -1301,8 +1295,7 @@ export class CyberSoulClient {
   /**
    * Gift a new outfit to the character's wardrobe inventory.
    * Returns the number of wardrobe items the backend created (the
-   * backend may expand a single description into multiple items), or
-   * `undefined` when the server did not report a count.
+   * backend may expand a single description into multiple items).
    */
   public async giftOutfit(
     descriptionText: string,

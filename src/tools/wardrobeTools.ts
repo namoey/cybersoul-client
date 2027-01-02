@@ -37,16 +37,11 @@ export interface WearOutfitResult {
  * `descriptionText`, performs the wardrobe write via `api.giftOutfit`,
  * and emits `outfit-gifted` on success.
  *
- * `onWardrobeChanged` (wired to `ContextManager.invalidateWardrobe`)
- * fires only after a successful write, so a follow-up `list_wardrobe`
- * in the same turn sees the new items instead of the 5-min cache.
- *
  * Failure is swallowed — the harness collects `giftedOutfit` and folds
  * it into the response shape. A wardrobe hiccup never aborts the turn.
  */
 export function buildGiftOutfitTool(
   sink: AgentEventSink,
-  onWardrobeChanged?: () => void,
 ): Tool<{ descriptionText: string }, GiftOutfitResult> {
   return {
     name: "gift_outfit",
@@ -75,13 +70,10 @@ export function buildGiftOutfitTool(
 
       try {
         const count = await ctx.api.giftOutfit(descriptionText);
-        const giftedOutfit: OutfitGiftedPayload = { descriptionText };
-        if (typeof count === "number") {
-          giftedOutfit.count = count;
-        }
+        if (!Number.isSafeInteger(count) || count < 1) throw new Error("No outfits added");
+        const giftedOutfit: OutfitGiftedPayload = { descriptionText, count };
         result.giftedOutfit = giftedOutfit;
         sink.emit({ type: "outfit-gifted", payload: giftedOutfit });
-        onWardrobeChanged?.();
       } catch (e) {
         // Legacy behavior: log + swallow. The turn is not aborted.
         console.error("[CyberSoulClient] giftOutfit failed:", e);
@@ -100,8 +92,8 @@ export function buildGiftOutfitTool(
  *
  * `getItems` is the shared ContextManager read (`getWardrobeItems`,
  * 5-min TTL), so the prompt path and the tool converge on ONE GET per
- * window instead of one per tool call. Errors propagate — the agent
- * loop turns them into tool error results the model can react to.
+ * window instead of one per tool call. A failed read never represents
+ * an empty inventory.
  *
  * Read-only: no side effects, no event emission, and the result is fed
  * back to the model by the agent loop as a tool result.
@@ -119,7 +111,7 @@ export function buildListWardrobeTool(
         purpose: {
           type: "string",
           enum: ["browse", "wear"],
-          description: "browse: inspect, choose or plan without changing. wear: find an outfit to put on immediately; follow with wear_outfit.",
+          description: "browse: inspect, recommend, answer which outfit to wear, or plan without changing. wear: only for an immediate change; follow with wear_outfit.",
         },
       },
       required: ["purpose"],

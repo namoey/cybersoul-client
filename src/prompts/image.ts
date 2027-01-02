@@ -72,12 +72,12 @@ export const IMAGE_FIELDS: Record<string, ImageFieldDef> = {
   outfit: {
     type: "string",
     enum: ["auto", "ondemand"],
-    description: "Use 'ondemand' with ondemandOutfit if specifying a custom outfit.",
+    description: "Use 'auto' for the current outfit or one worn this turn. Only use 'ondemand' with ondemandOutfit for a separate custom look.",
     jsonHintOverride: "auto | ondemand",
   },
   ondemandOutfit: {
     type: "string",
-    description: "e.g., silk robe (ENGLISH ONLY)",
+    description: "Custom look only (English). Omit for auto or wear_outfit so the saved outfit reference can be used.",
   },
   style: {
     type: "string",

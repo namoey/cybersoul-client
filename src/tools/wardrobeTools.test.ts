@@ -5,8 +5,7 @@
  * maps `GET /wardrobe` items to compact { id, name, category }
  * entries; `wear_outfit` calls `POST /wardrobe/:id/wear`, emits the
  * `outfit-worn` event and returns the payload, and propagates
- * backend failures so the agent loop can feed the error back to the
- * model (unlike gift_outfit's swallow contract).
+ * backend failures before any confirmation is published.
  */
 
 import { EventStream } from "../agent/eventStream.js";
@@ -77,7 +76,7 @@ async function runTests() {
       },
     },
     {
-      name: "list_wardrobe — loader failure propagates (loop feeds the error back to the model)",
+      name: "list_wardrobe — loader failure propagates instead of returning an empty inventory",
       run: async () => {
         const tool = buildListWardrobeTool(async () => {
           throw new Error("wardrobe fetch failed (500)");
@@ -86,23 +85,27 @@ async function runTests() {
       },
     },
     {
-      name: "gift_outfit — successful gift fires onWardrobeChanged so a same-turn list_wardrobe sees the new items",
+      name: "gift_outfit — only confirmed additions emit a gift event",
       run: async () => {
         const sink = new EventStream();
-        let invalidated = 0;
-        const tool = buildGiftOutfitTool(sink, () => invalidated++);
+        const counts: Array<number | undefined> = [];
+        sink.attachLegacy({ onOutfitGifted: gift => counts.push(gift.count) });
+        const tool = buildGiftOutfitTool(sink);
+        const empty = await tool.execute({ descriptionText: "裙子" }, buildToolCtx({ giftOutfit: async () => 0 }));
+        assert.equal(empty.giftedOutfit, undefined);
         const ctx = buildToolCtx({ giftOutfit: async () => 2 });
         const r = await tool.execute({ descriptionText: "白色连衣裙" }, ctx);
         assert.ok(r.giftedOutfit, "gifted payload present");
-        assert.equal(invalidated, 1, "cache invalidated exactly once after the write");
+        assert.deepEqual(counts, [2]);
       },
     },
     {
-      name: "gift_outfit — failure or empty description never invalidates the cache",
+      name: "gift_outfit — failure or empty description never emits a gift event",
       run: async () => {
         const sink = new EventStream();
-        let invalidated = 0;
-        const tool = buildGiftOutfitTool(sink, () => invalidated++);
+        let emitted = 0;
+        sink.attachLegacy({ onOutfitGifted: () => emitted++ });
+        const tool = buildGiftOutfitTool(sink);
         const failCtx = buildToolCtx({
           giftOutfit: async () => {
             throw new Error("gift failed");
@@ -111,7 +114,7 @@ async function runTests() {
         const r = await tool.execute({ descriptionText: "红裙" }, failCtx);
         assert.ok(r.giftedOutfit === undefined, "no payload on failure");
         await tool.execute({ descriptionText: "   " }, buildToolCtx({}));
-        assert.equal(invalidated, 0, "no invalidation on failure or empty input");
+        assert.equal(emitted, 0);
       },
     },
     {

@@ -106,11 +106,12 @@ function fold(calls: LLMToolCall[]): DispatcherIntent | null {
   return toolCallsToIntent(calls);
 }
 
-/** Providers that serialize calls may send the wardrobe action before speak. */
-export function standaloneWear(result: LLMChatResult) {
+/** A provider may send an outfit and its scene update before the actual dialogue. */
+export function stagedWear(result: LLMChatResult) {
   if (result.stopReason === "length" || result.stopReason === "max_tokens" ||
-      result.toolCalls.length !== 1 || result.toolCalls[0].name !== "wear_outfit") return;
-  return fold(result.toolCalls)?.wearOutfit;
+      !result.toolCalls.some(call => call.name === "wear_outfit") ||
+      result.toolCalls.some(call => call.name !== "wear_outfit" && call.name !== "update_state")) return;
+  return fold(result.toolCalls) ?? undefined;
 }
 
 function envelope(raw?: string | null): Record<string, unknown> | null {

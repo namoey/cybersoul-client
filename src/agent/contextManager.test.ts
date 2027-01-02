@@ -177,12 +177,42 @@ async function runTests() {
       },
     },
     {
-      name: "ContextManager.getWardrobePromptStr — swallows errors and caches 'None available' (legacy behavior)",
+      name: "a failed wardrobe read is unknown, never cached as an empty inventory",
       run: async () => {
-        const api = makeMockApi({ wardrobeThrows: true });
+        const responses = [
+          Response.json({}, { status: 403 }), new Response("not json"), Response.json({}),
+          Response.json({ data: [] }),
+        ];
+        const cm = new ContextManager(new CyberSoulApi({
+          backendUrl: "https://fixture.test", characterKey: "fixture",
+          fetchImpl: async () => responses.shift()!,
+        }));
+        assert.ok((await cm.getWardrobePromptStr()).includes("unknown"));
+        await assert.rejects(() => cm.getWardrobeItems());
+        await assert.rejects(() => cm.getWardrobeItems());
+        assert.equal(await cm.getWardrobePromptStr(), "None available");
+        assert.deepEqual(await cm.getWardrobeItems(), []);
+        assert.equal(responses.length, 0);
+      },
+    },
+    {
+      name: "a slow pre-gift read cannot overwrite the post-gift wardrobe; concurrent lookups share one request",
+      run: async () => {
+        const api = makeMockApi({});
+        let finish!: (items: WardrobeItem[]) => void;
+        let reads = 0;
+        api.getWardrobe = async () => ++reads === 1
+          ? new Promise<WardrobeItem[]>(resolve => { finish = resolve; })
+          : FIXTURE_WARDROBE;
         const cm = new ContextManager(api);
-        const str = await cm.getWardrobePromptStr();
-        assert.equal(str, "None available", "error should be swallowed → 'None available'");
+        const stale = Promise.all([cm.getWardrobeItems(), cm.getWardrobeItems()]);
+        assert.equal(reads, 1);
+        cm.invalidateWardrobe();
+        await cm.getWardrobeItems();
+        finish([]);
+        await stale;
+        assert.deepEqual(await cm.getWardrobeItems(), FIXTURE_WARDROBE);
+        assert.equal(reads, 2);
       },
     },
     {

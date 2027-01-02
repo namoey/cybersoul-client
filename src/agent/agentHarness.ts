@@ -12,6 +12,7 @@ import type {
   LLMChatResult,
   LLMConversationMessage,
   LLMPlainMessage,
+  LLMToolDeclaration,
   OutfitGiftedPayload,
   PersistedDynamicContext,
   ProactiveParams,
@@ -39,9 +40,10 @@ import type {
 } from "../tools/index.js";
 import { isRecord } from "../utils/json.utils.js";
 import {
-  dialogueOnly, outputCategory, parseArguments, readDialogueCorrection, standaloneWear, type TurnMode,
+  dialogueOnly, extractIntentFromRawText, outputCategory, parseArguments, readDialogueCorrection, stagedWear, type TurnMode,
 } from "../tools/extractIntentFromRawText.js";
 import { sanitizeTextForVoice } from "../utils/voice.utils.js";
+import { normalizeOngoingSceneState } from "../utils/state.utils.js";
 import {
   CyberSoulError,
   CyberSoulInvalidOutputError,
@@ -52,9 +54,18 @@ import {
 
 const RETRY_TOOLS = "Return one complete final turn now using the declared tools. Call speak for dialogue and include any related actions in this same response. Do not write markup, reasoning or raw text.";
 const RETRY_JSON = "Return one complete JSON object matching the requested schema. Put dialogue in textResponse. No markup, explanation or code fences.";
-const RETRY_WEAR = "You requested an immediate change but did not supply wear_outfit. Nothing has been changed. Include wear_outfit with an exact ID from the lookup alongside speak. If no outfit is suitable, ask for clarification or decline without claiming a change.";
+const RETRY_WEAR = "Return a valid final reply using speak. No outfit has been changed; any pending change was cancelled. For a question about which outfit to choose, recommend one by name without changing. Only if actually changing now, include wear_outfit with the exact wardrobe ID alongside speak. If unsure, ask for clarification. Do not repeat the lookup.";
 
 type Conversation = Array<LLMConversationMessage | LLMPlainMessage>;
+type ReadOnlyDispatch = {
+  stream?: boolean;
+  recall?: (args: Record<string, unknown>) => Promise<unknown>;
+  listWardrobe?: () => Promise<unknown>;
+};
+type InlineDispatch = {
+  toolRegistry: import("../tools/toolRegistry.js").ToolRegistry;
+  toolCtx: ToolContext;
+};
 
 // Keep the original human message last. A synthetic user turn would change
 // what the model considers evidence for newly learned user facts.
@@ -98,7 +109,6 @@ export interface DispatchResult {
     audioMediaId?: string;
     durationSec?: number;
     giftedOutfit?: OutfitGiftedPayload;
-    wornOutfit?: import("../types.js").OutfitWornPayload;
     /**
      * Typed failures (402 insufficient points, wallet, sensitive
      * content) from media tools the loop dispatched inline. The
@@ -194,6 +204,8 @@ export class AgentHarness {
       const result = await request(retry);
       const decision = decideTurn(result, mode, this.modalities);
       if (decision.kind !== "invalid") return decision;
+      // A text-only correction cannot confirm a classic JSON wardrobe action.
+      if (!retry && extractIntentFromRawText(result.textResponse)?.wearOutfit) continue;
       if (!retry && mode !== "proactive" && this.dialogueCorrection) return this.recoverDialogue(result);
     }
     throw new CyberSoulInvalidOutputError();
@@ -286,19 +298,13 @@ export class AgentHarness {
     }
   }
 
-  /** Non-looping native dispatch uses the same validation as the JSON dispatcher. */
+  /** Without the general agent loop, only wardrobe reads and staging may continue a turn. */
   async runInteractDispatchWithTools(
     promptMessages: Array<{ role: string; content: string }>,
     toolDeclarations: import("../types.js").LLMToolDeclaration[],
+    listWardrobe?: () => Promise<unknown>,
   ): Promise<DispatchResult> {
-    this.assertToolCallingSupported();
-    const decision = await this.finalTurn(this.reactiveMode, retry => this.llm.chat!({
-      messages: retry ? correction(promptMessages, RETRY_TOOLS) : promptMessages,
-      tools: toolDeclarations,
-      maxTokens: 15000,
-      temperature: retry ? 0.2 : 0.7,
-    }));
-    return { parsedIntent: decision.intent };
+    return this.runNativeLoop(promptMessages, toolDeclarations, this.reactiveMode, {}, { listWardrobe });
   }
 
   /**
@@ -319,42 +325,10 @@ export class AgentHarness {
     | { kind: "skip"; reason: string }
     | { kind: "proceed"; intent: DispatcherIntent }
   > {
-    this.assertToolCallingSupported();
-    const messages: Conversation = [...promptMessages];
-    let result = await this.llm.chat!({
-      messages,
-      tools: toolDeclarations,
-      maxTokens: 800,
-      temperature: 0.5,
-    });
-
-    // Allow one read-only lookup. Never run side effects here: proactive
-    // generation still has to pass the host's paid-media authorization.
-    const call = result.toolCalls.find(c => c.name === "recall_chat_history" || c.name === "list_wardrobe");
-    const lookup = call?.name === "list_wardrobe" ? listWardrobe : recall;
-    if (call && lookup && !result.toolCalls.some(c => c.name === "skip_proactive")) {
-      const args = parseArguments(call);
-      if (args) {
-        const echo = assistantToolTurn([call], "", result.reasoningContent ?? "");
-        const hits = await lookup(args);
-        messages.push(echo, {
-          role: "tool", toolCallId: echo.tool_calls[0].id, content: JSON.stringify(hits),
-        });
-        result = await this.llm.chat!({
-          messages, tools: toolDeclarations.filter(tool => isTurnTool(tool.name)),
-          maxTokens: 800, temperature: 0.5,
-        });
-      }
-    }
-
-    const decision = await this.finalTurn("proactive", async retry => retry ? this.llm.chat!({
-      messages: correction(messages, RETRY_TOOLS),
-      tools: toolDeclarations.filter(tool => isTurnTool(tool.name)),
-      maxTokens: 800, temperature: 0.2,
-    }) : result);
-    return decision.kind === "skip"
-      ? { kind: "skip", reason: decision.intent.skipReason || "Character chose not to reach out." }
-      : { kind: "proceed", intent: decision.intent };
+    const { parsedIntent } = await this.runNativeLoop(promptMessages, toolDeclarations, "proactive", {}, { recall, listWardrobe });
+    return parsedIntent.shouldSkipProactive
+      ? { kind: "skip", reason: parsedIntent.skipReason || "Character chose not to reach out." }
+      : { kind: "proceed", intent: parsedIntent };
   }
 
   /* ============================================================ */
@@ -396,7 +370,20 @@ export class AgentHarness {
     loopOpts: AgentLoopConfig,
     allowSkip = this.allowSkip,
   ): Promise<DispatchResult> {
-    this.assertToolCallingSupported();
+    return this.runNativeLoop(promptMessages, toolDeclarations, allowSkip ? "optional" : "reactive",
+      loopOpts, { toolRegistry, toolCtx });
+  }
+
+  private async runNativeLoop(
+    promptMessages: LLMPlainMessage[], toolDeclarations: LLMToolDeclaration[],
+    mode: TurnMode, loopOpts: AgentLoopConfig, dispatch: InlineDispatch | ReadOnlyDispatch,
+  ): Promise<DispatchResult> {
+    const inline = "toolRegistry" in dispatch ? dispatch : undefined;
+    const readers = "toolRegistry" in dispatch ? undefined : dispatch;
+    const reader = (name: string) => name === "list_wardrobe" ? readers?.listWardrobe
+      : name === "recall_chat_history" ? readers?.recall : undefined;
+    if (!readers?.stream) this.assertToolCallingSupported();
+    let lookupUsed = false;
 
     const maxIterations = loopOpts.maxIterations ?? 5;
     const maxTokens = loopOpts.maxTotalTokensEstimate ?? 50000;
@@ -408,7 +395,7 @@ export class AgentHarness {
     const recalled: string[] = [];
     let repair: string | undefined;
     let requestedWear = false;
-    let pendingWear: DispatcherIntent["wearOutfit"];
+    let pendingWear: DispatcherIntent | undefined;
     // DeepSeek thinking mode: the most recent non-empty reasoning_content
     // seen from the model across iterations. Carried forward onto
     // assistant tool-call echoes when the current turn produced no
@@ -428,7 +415,6 @@ export class AgentHarness {
       audioMediaId?: string;
       durationSec?: number;
       giftedOutfit?: OutfitGiftedPayload;
-      wornOutfit?: import("../types.js").OutfitWornPayload;
       failures: ToolFailure[];
     } = { failures: [] };
     let totalChars = conversation.reduce(
@@ -450,38 +436,59 @@ export class AgentHarness {
         break;
       }
 
-      const result = await this.llm.chat!({
-        messages: repair ? correction(conversation, repair) : conversation,
-        tools: repair ? toolDeclarations.filter(tool => isTurnTool(tool.name)) : toolDeclarations,
-        maxTokens: 15000,
-        temperature: repair ? 0.2 : 0.7,
+      const messages = repair ? correction(conversation, repair) : conversation;
+      const tools = repair || (readers && lookupUsed)
+        ? toolDeclarations.filter(tool => isTurnTool(tool.name)) : toolDeclarations;
+      const result = readers?.stream ? await this.readStream(messages, tools) : await this.llm.chat!({
+        messages, tools,
+        maxTokens: mode === "proactive" ? 800 : 15000,
+        temperature: repair ? 0.2 : mode === "proactive" ? 0.5 : 0.7,
       });
 
-      const decision = decideTurn(result, allowSkip ? "optional" : "reactive", this.modalities);
+      const decision = decideTurn(result, mode, this.modalities);
       if (decision.kind === "skip") return { parsedIntent: decision.intent };
-      const wear = standaloneWear(result);
-      if (wear && !pendingWear && toolRegistry.get("wear_outfit")) {
+      lastReasoningContent = result.reasoningContent?.trim() || lastReasoningContent;
+      const wear = stagedWear(result);
+      if (wear && !pendingWear && (inline?.toolRegistry.get("wear_outfit") || readers?.listWardrobe)) {
         // Stage only: a skip, malformed follow-up or exhausted budget must not change clothing.
         pendingWear = wear;
-        const echo = assistantToolTurn(result.toolCalls, "", result.reasoningContent || lastReasoningContent);
-        const content = '{"status":"pending","next":"Call speak now to complete this change. Do not repeat wear_outfit."}';
-        conversation.push(echo, { role: "tool", toolCallId: echo.tool_calls[0].id, content });
-        totalChars += echo.reasoning_content.length + result.toolCalls[0].arguments.length + content.length;
+        const echo = assistantToolTurn(result.toolCalls, "", lastReasoningContent);
+        conversation.push(echo);
+        totalChars += echo.reasoning_content.length;
+        for (const call of echo.tool_calls) {
+          const content = '{"status":"pending","next":"Call speak to complete the turn. Do not repeat pending actions."}';
+          conversation.push({ role: "tool", toolCallId: call.id, content });
+          totalChars += call.function.arguments.length + content.length;
+        }
         continue;
       }
       if (decision.kind === "reply" && pendingWear && !decision.intent.triggerEvent && !decision.intent.giftOutfit) {
-        decision.intent.wearOutfit ??= pendingWear;
+        if (!decision.intent.wearOutfit || decision.intent.wearOutfit.outfitId === pendingWear.wearOutfit?.outfitId) {
+          decision.intent.wearOutfit ??= pendingWear.wearOutfit;
+          if (pendingWear.stateUpdate) {
+            decision.intent.stateUpdate = { ...pendingWear.stateUpdate, ...decision.intent.stateUpdate };
+          }
+          decision.intent.userAnalysis ??= pendingWear.userAnalysis;
+          decision.intent.followUpInMins ??= pendingWear.followUpInMins;
+        }
       }
-      if (decision.kind === "reply" && requestedWear && !decision.intent.wearOutfit && !repair) {
-        if (iter === maxIterations) throw new CyberSoulInvalidOutputError();
+      const lookups = repair || (readers && lookupUsed) ? [] : result.toolCalls.filter(call =>
+        !isTurnTool(call.name) && (inline?.toolRegistry.get(call.name) || reader(call.name)) && parseArguments(call));
+      const invalidFinal = decision.kind === "invalid" && !lookups.length;
+      const missingWear = decision.kind === "reply" && requestedWear && !decision.intent.wearOutfit && !repair;
+      const hasWear = result.toolCalls.some(call => call.name === "wear_outfit");
+      if (missingWear || (invalidFinal && (hasWear || pendingWear || requestedWear || repair === RETRY_WEAR))) {
+        const canRepair = !repair && iter < maxIterations;
+        console.warn("[CyberSoulClient] wardrobe decision", missingWear ? "missing-action" : outputCategory(result),
+          pendingWear ? "staged" : "lookup", canRepair ? "retry" : "exhausted");
+        if (!canRepair) throw new CyberSoulInvalidOutputError();
+        // A repaired recommendation must not commit a staged change from the rejected turn.
+        pendingWear = undefined;
         repair = RETRY_WEAR;
         totalChars += repair.length;
         continue;
       }
-      const lookups = result.toolCalls.filter(call =>
-        !isTurnTool(call.name) && toolRegistry.get(call.name) && parseArguments(call));
-      if (decision.kind === "invalid" && (!lookups.length || repair)) {
-        if (pendingWear || requestedWear) throw new CyberSoulInvalidOutputError();
+      if (invalidFinal) {
         if (this.dialogueCorrection) {
           // The recovery below abandons the model's tool batch. The
           // update_state PATCH is cheap, server-validated and carries the
@@ -489,29 +496,28 @@ export class AgentHarness {
           // parseable update_state call before dropping the batch, or every
           // recovered turn silently loses the user facts the model did
           // extract. Media tools stay excluded: they only run on valid turns.
-          await this.preserveStateWrites(result, toolRegistry, toolCtx, loopDispatchedTools);
+          if (inline) await this.preserveStateWrites(result, inline.toolRegistry, inline.toolCtx, loopDispatchedTools);
           const recovered = await this.recoverDialogue(result, recalled, iter < maxIterations, maxTokens);
           return { parsedIntent: recovered.intent, loopDispatchedTools, loopMedia };
         }
         if (repair || iter === maxIterations) {
           // Same preservation before the hard failure: the reply dies, the
           // learned facts should not.
-          await this.preserveStateWrites(result, toolRegistry, toolCtx, loopDispatchedTools);
+          if (inline) await this.preserveStateWrites(result, inline.toolRegistry, inline.toolCtx, loopDispatchedTools);
           throw new CyberSoulInvalidOutputError();
         }
         repair = RETRY_TOOLS;
         totalChars += RETRY_TOOLS.length;
         continue;
       }
-      if (decision.kind === "reply" && decision.intent.wearOutfit) {
-        loopMedia.wornOutfit = await this.runWearOutfit(decision.intent, toolCtx);
-        loopDispatchedTools.add("wear_outfit");
-      }
-      if (decision.kind === "reply" && !result.toolCalls.length) {
+      // Wear turns commit through the same client gate as classic JSON, before
+      // any state, speech or media. Proactive media still needs host authorization.
+      if (decision.kind === "reply" && (!inline || decision.intent.wearOutfit || !result.toolCalls.length)) {
         return { parsedIntent: decision.intent, loopDispatchedTools, loopMedia };
       }
       // Speculative writes alongside a lookup are not a final decision.
-      const calls = lookups.length ? lookups : result.toolCalls.filter(call => call.name !== "wear_outfit");
+      const calls = lookups.length ? (inline ? lookups : lookups.slice(0, 1)) : result.toolCalls;
+      if (lookups.length) lookupUsed = true;
 
       // Echo the assistant's tool-call turn back into the conversation.
       // OpenAI/DeepSeek REQUIRE the assistant message to carry the
@@ -534,12 +540,7 @@ export class AgentHarness {
       // thinking), fall back to an empty string so the FIELD is
       // present even if the VALUE is empty (satisfies the "must be
       // passed back" contract).
-      const currentReasoning = result.reasoningContent?.trim() || "";
-      if (currentReasoning) {
-        lastReasoningContent = currentReasoning;
-      }
-      const echoReasoning = currentReasoning || lastReasoningContent;
-      const echo = assistantToolTurn(calls, "", echoReasoning);
+      const echo = assistantToolTurn(calls, "", lastReasoningContent);
       conversation.push(echo);
       totalChars += echo.reasoning_content.length + calls.reduce((n, call) => n + call.arguments.length, 0);
       const callIds = echo.tool_calls.map(call => call.id);
@@ -557,9 +558,10 @@ export class AgentHarness {
       // iteration. Errors are captured as JSON error objects so the
       // model can react to them on the next iteration.
       const toolResultPromises = calls.map(async (call) => {
-        const tool = toolRegistry.get(call.name);
+        const tool = inline?.toolRegistry.get(call.name);
+        const lookup = reader(call.name);
         let resultStr: string;
-        if (!tool) {
+        if (!tool && !lookup) {
           resultStr = JSON.stringify({
             __error: `Unknown tool: ${call.name}`,
           });
@@ -573,16 +575,18 @@ export class AgentHarness {
                 text: decision.intent.textResponse!,
                 actionText: decision.intent.actionText,
                 metadata: {
-                  ...(toolCtx.params.companionMode && decision.intent.companion && { companion: decision.intent.companion }),
+                  ...(inline?.toolCtx.params.companionMode && decision.intent.companion && { companion: decision.intent.companion }),
                   willGenerateVoice: hasVoiceInIteration,
                 },
               });
             }
 
             if (isTurnTool(call.name)) loopDispatchedTools.add(call.name);
-            const r = await this.withToolEvents(call.name, args, () =>
-              tool.execute(args, toolCtx),
-            );
+            const r = await this.withToolEvents(call.name, args, () => {
+              if (lookup) return lookup(args);
+              if (!tool || !inline) throw new CyberSoulInvalidOutputError();
+              return tool.execute(args, inline.toolCtx);
+            });
             if (call.name === "list_wardrobe" && args.purpose === "wear" &&
                 isRecord(r) && Array.isArray(r.outfits) && r.outfits.length) {
               requestedWear = true;
@@ -616,7 +620,7 @@ export class AgentHarness {
               ?.failure;
             if (toolFailure) loopMedia.failures.push(toolFailure);
           } catch (e) {
-            if (isTurnTool(call.name)) throw e;
+            if (isTurnTool(call.name) || call.name === "list_wardrobe") throw e;
             resultStr = JSON.stringify({
               __error: e instanceof Error ? e.message : String(e),
             });
@@ -632,7 +636,7 @@ export class AgentHarness {
       }
       for (let i = 0; i < toolResults.length; i++) {
         const resultStr = toolResults[i];
-        if (calls[i].name === "recall_chat_history") recalled.push(resultStr);
+        if (calls[i].name === "recall_chat_history" || calls[i].name === "list_wardrobe") recalled.push(resultStr);
         // Use the stable ID from the assistant message's tool_calls
         // array so the provider can correlate.
         const toolCallId = callIds[i];
@@ -692,6 +696,7 @@ export class AgentHarness {
   async runInteractDispatchStream(
     promptMessages: Array<{ role: string; content: string }>,
     toolDeclarations: import("../types.js").LLMToolDeclaration[],
+    listWardrobe?: () => Promise<unknown>,
   ): Promise<DispatchResult> {
     if (!supportsStreaming(this.llm)) {
       throw new CyberSoulError(
@@ -700,14 +705,12 @@ export class AgentHarness {
       );
     }
 
-    const decision = await this.finalTurn(this.reactiveMode, retry => this.readStream(
-      retry ? correction(promptMessages, RETRY_TOOLS) : promptMessages,
-      toolDeclarations,
-    ));
-    if (decision.kind === "reply" && decision.intent.textResponse && !decision.intent.wearOutfit) {
-      this.sink.emit({ type: "text-delta", delta: decision.intent.textResponse });
+    const { parsedIntent } = await this.runNativeLoop(promptMessages, toolDeclarations, this.reactiveMode, {},
+      { stream: true, listWardrobe });
+    if (parsedIntent.textResponse && !parsedIntent.wearOutfit) {
+      this.sink.emit({ type: "text-delta", delta: parsedIntent.textResponse });
     }
-    return { parsedIntent: decision.intent };
+    return { parsedIntent };
   }
 
   private async readStream(
@@ -716,6 +719,7 @@ export class AgentHarness {
   ): Promise<LLMChatResult> {
     let fullText = "";
     let stopReason: string | undefined;
+    let reasoningContent: string | undefined;
     const allToolCalls: import("../types.js").LLMToolCall[] = [];
 
     for await (const ev of this.llm.chatStream!({
@@ -730,6 +734,7 @@ export class AgentHarness {
           break;
         case "message-complete":
           stopReason = ev.stopReason;
+          reasoningContent = ev.reasoningContent;
           fullText = ev.textResponse;
           allToolCalls.length = 0;
           allToolCalls.push(...ev.toolCalls);
@@ -738,7 +743,7 @@ export class AgentHarness {
           throw ev.error;
       }
     }
-    return { textResponse: fullText, toolCalls: allToolCalls, stopReason };
+    return { textResponse: fullText, toolCalls: allToolCalls, stopReason, reasoningContent };
   }
 
   async runProactiveDispatch(
@@ -1095,6 +1100,11 @@ export class AgentHarness {
     const tool = buildWearOutfitTool(this.sink);
     const args = { outfitId };
     const result = await this.withToolEvents(tool.name, args, () => tool.execute(args, toolCtx));
+    if (!result.wornOutfit) throw new CyberSoulInvalidOutputError();
+    const scene = normalizeOngoingSceneState(parsedIntent.stateUpdate?.ongoingScene);
+    if (scene && parsedIntent.stateUpdate && result.wornOutfit.itemName) {
+      parsedIntent.stateUpdate.ongoingScene = { ...scene, outfit: result.wornOutfit.itemName };
+    }
     return result.wornOutfit;
   }
 }

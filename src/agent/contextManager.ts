@@ -11,9 +11,7 @@
  *
  * The two `prepare*` paths were ~90% duplicated. Folding them into one
  * `prepare(mode)` is the §6.3 low-risk win that proves out the
- * abstraction. CRITICAL: behavior is preserved byte-for-byte — same
- * Promise.all over state + wardrobe, same `normalizeRequestTypes`
- * call, same modality-gate derivation. See §5.4 items 6, 7.
+ * abstraction. Native tools load the wardrobe only on demand.
  */
 
 import {
@@ -66,14 +64,13 @@ export interface ProactiveContext extends BaseTurnContext {
 export type TurnContext = InteractContext | ProactiveContext;
 
 export class ContextManager {
-  private cachedWardrobeStr: string | null = null;
-  private cachedWardrobeTime: number = 0;
   private cachedWardrobeItems: WardrobeItem[] | null = null;
   private cachedWardrobeItemsTime: number = 0;
+  private wardrobeRead?: Promise<WardrobeItem[]>;
 
   invalidateWardrobe(): void {
-    this.cachedWardrobeStr = null;
     this.cachedWardrobeItems = null;
+    this.wardrobeRead = undefined;
   }
   private cachedMoments: MomentSummary[] | null = null;
   private cachedMomentsTime: number = 0;
@@ -89,18 +86,7 @@ export class ContextManager {
     return this.api.getState(view);
   }
 
-  /**
-   * Cached raw wardrobe items (5 minute TTL, same window as the prompt
-   * string). This is the single wardrobe read point shared by the
-   * prompt path and the `list_wardrobe` agent tool, so one turn pays
-   * at most one GET regardless of how many surfaces ask.
-   *
-   * Unlike `getWardrobePromptStr`, failures are NOT cached and DO
-   * propagate: the tool feeds errors back to the model, and a
-   * transient failure should retry on the next call. Successful
-   * fetches are cached for the TTL; `invalidateWardrobe()` clears
-   * them (e.g. after a gift lands or `outfitAlreadyDelivered`).
-   */
+  /** Share successful reads only; invalidation detaches any pre-gift request. */
   async getWardrobeItems(): Promise<WardrobeItem[]> {
     const now = Date.now();
     if (
@@ -110,56 +96,30 @@ export class ContextManager {
       return this.cachedWardrobeItems;
     }
 
-    const items = await this.api.getWardrobe();
-    this.cachedWardrobeItems = items;
-    this.cachedWardrobeItemsTime = now;
-    return items;
+    if (this.wardrobeRead) return this.wardrobeRead;
+    const read = this.api.getWardrobe();
+    this.wardrobeRead = read;
+    try {
+      const items = await read;
+      if (this.wardrobeRead === read) {
+        this.cachedWardrobeItems = items;
+        this.cachedWardrobeItemsTime = Date.now();
+      }
+      return items;
+    } finally {
+      if (this.wardrobeRead === read) this.wardrobeRead = undefined;
+    }
   }
 
-  /**
-   * Cached wardrobe prompt string (5 minute TTL). The raw items come
-   * from `getWardrobeItems()`; this method owns the prompt-side
-   * formatting + the string cache so we don't ship a huge list on
-   * every chat turn.
-   *
-   * Behavior preserved verbatim from
-   * `CyberSoulClient.getWardrobePromptStr`:
-   *   - 5-min TTL on a successful fetch.
-   *   - Onward errors swallowed (logged in transport layer); cache
-   *     falls back to "None available" and IS stored so the next turn
-   *     within the TTL also gets "None available" without retrying.
-   *     (Mirrors legacy behavior — the empty `catch (e) {}` block.)
-   *   - Empty wardrobe → "None available".
-   */
   async getWardrobePromptStr(): Promise<string> {
-    const now = Date.now();
-    if (
-      this.cachedWardrobeStr &&
-      now - this.cachedWardrobeTime <= WARDROBE_CACHE_TTL_MS
-    ) {
-      return this.cachedWardrobeStr;
-    }
-
-    let availableOutfits = "None available";
     try {
       const wardrobes = await this.getWardrobeItems();
-      if (wardrobes.length > 0) {
-        availableOutfits = wardrobes
-          .map(
-            (w: WardrobeItem) =>
-              `- ID: ${w.id} | Name: ${w.itemName} | Category: ${w.category}`,
-          )
-          .join("\n");
-      }
-    } catch (e) {
-      // Legacy behavior: swallow. The transport layer has already
-      // logged via CyberSoulApi's typed-error path. Cache the fallback
-      // so we don't retry every turn.
+      return wardrobes.map(w => `- ID: ${w.id} | Name: ${w.itemName} | Category: ${w.category}`)
+        .join("\n") || "None available";
+    } catch (error) {
+      console.warn("[CyberSoulClient] wardrobe unavailable", error instanceof Error ? error.name : "unknown");
+      return "Unavailable. Ownership is unknown; do not acquire, change or assign outfits this turn.";
     }
-
-    this.cachedWardrobeStr = availableOutfits;
-    this.cachedWardrobeTime = now;
-    return availableOutfits;
   }
 
   /**
@@ -223,10 +183,11 @@ export class ContextManager {
    */
   private async prepareBase(
     requestTypes: InteractRequestType[] | undefined,
+    includeWardrobe: boolean,
   ): Promise<BaseTurnContext> {
     const [state, availableOutfits, recentMoments] = await Promise.all([
       this.fetchState(),
-      this.getWardrobePromptStr(),
+      includeWardrobe ? this.getWardrobePromptStr() : "",
       this.getRecentMoments(),
     ]);
 
@@ -251,8 +212,9 @@ export class ContextManager {
    */
   async prepareInteract(
     params: InteractParams,
+    includeWardrobe = true,
   ): Promise<InteractContext> {
-    const base = await this.prepareBase(params.requestTypes);
+    const base = await this.prepareBase(params.requestTypes, includeWardrobe);
     const isAuto = base.types.includes(InteractRequestType.AUTO);
     return { ...base, mode: "interact", isAuto };
   }
@@ -264,8 +226,9 @@ export class ContextManager {
    */
   async prepareProactive(
     params: ProactiveParams,
+    includeWardrobe = true,
   ): Promise<ProactiveContext> {
-    const base = await this.prepareBase(params.requestTypes);
+    const base = await this.prepareBase(params.requestTypes, includeWardrobe);
     const imageAllowed = base.requestedOthers.includes(
       InteractRequestType.IMAGE,
     );
